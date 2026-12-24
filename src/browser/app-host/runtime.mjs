@@ -44,6 +44,17 @@ export function callAt(root, path, args) {
   return method(...args);
 }
 
+// 本机文件快速读取是直接调用的函数。把它包装成普通服务对象会让空路径调用抛出
+// “'' is not a function”。与其他调用一样，每次都通过 bindings 选用重连后的服务。
+export function pageServices({ Target, Stub }, services, bindings) {
+  return Object.fromEntries(Object.entries(services).map(([name, value]) => {
+    if (!(value instanceof Stub)) return [name, value];
+    if (name === 'readLocalWorkspaceFileBytes')
+      return [name, (...params) => bindings.invoke([name], params)];
+    return [name, forwardingTarget(Target, (path, params) => bindings.invoke([name, ...path], params))];
+  }));
+}
+
 // RPC 对 Target 查找原型成员，对函数查找自有属性。延迟解析多级路径，调用时才取当前服务。
 export function forwardingTarget(Target, invoke, dispose) {
   function member(path) {

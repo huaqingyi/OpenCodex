@@ -1,7 +1,7 @@
 import { SessionReplacedError } from '../session.mjs';
 import { t } from '../i18n.mjs';
 import { createBindings } from './bindings.mjs';
-import { callAt, discoverRuntime, forwardingTarget } from './runtime.mjs';
+import { callAt, discoverRuntime, forwardingTarget, pageServices } from './runtime.mjs';
 
 export const appHostChannel = 'codex_desktop:connect-app-host';
 
@@ -63,13 +63,9 @@ export function createAppHost({ transport, ports, session }) {
   }
 
   function startPage() {
-    const { Target, Stub, open } = runtime;
+    const { Target, open } = runtime;
     bindings = createBindings(runtime, current);
-    const services = Object.fromEntries(Object.entries(desktop.services).map(([name, value]) => [
-      name, value instanceof Stub
-        ? forwardingTarget(Target, (path, params) => bindings.invoke([name, ...path], params))
-        : value
-    ]));
+    const services = pageServices(runtime, desktop.services, bindings);
     class Browser extends Target {
       get services() { return services; }
     }
