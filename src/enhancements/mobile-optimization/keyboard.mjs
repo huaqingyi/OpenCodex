@@ -42,8 +42,7 @@ export function mobileKeyboard(enabled) {
     const editor = event.target;
     if (!mobile() || !editor.matches(editorSelector)) return;
     // 只放行直接点按的编辑器。会话切换、节点重建和异步回调都走同一判断。
-    // 启动页的显式「转入输入框」也属于用户刚刚点按的输入动作。
-    const requested = editor === requestedEditor || editor.hasAttribute('data-oc-draft-focus');
+    const requested = editor === requestedEditor;
     clearRequest();
     if (!requested) editor.blur();
   };

@@ -72,48 +72,16 @@ function excerpt(messages) {
     ? { ...message, text: message.text.slice(0, 800) + '…', shortened: true } : message);
 }
 
-// 只把连续的整页文字附在启动文档中。超出预算的页仍由后续的正常分页读取。
-async function startupPage(thread, items) {
-  const messages = [];
-  const encoder = new TextEncoder();
-  const deadline = Date.now() + 150;
-  let next = null;
-  for (let i = 0; i < 6; i++) {
-    const remaining = deadline - Date.now();
-    if (i && remaining <= 0) break;
-    let page;
-    try {
-      page = await items(next, remaining);
-    } catch (error) {
-      if (!messages.length) throw error;
-      break;
-    }
-    const rows = page.data.map(visibleMessage).filter(Boolean);
-    const candidate = messages.concat(rows);
-    const cursor = page.nextCursor || null;
-    if (next && next === cursor) break;
-    if (candidate.length > 80 || candidate.reduce((n, row) => n + row.text.length, 0) > 32768 ||
-        encoder.encode(JSON.stringify({ thread, messages: candidate, next: cursor, completePage: true })).length > 32768) {
-      if (!messages.length) return { thread, messages: excerpt(rows), next: null };
-      break;
-    }
-    messages.push(...rows);
-    next = cursor;
-    if (!next || messages.length >= 25) break;
-  }
-  return { thread, messages: messages.reverse(), next, completePage: true };
-}
-
 // 仅读取当前账号下的本机会话。方法名、主机和页大小全部固定，不接受网页传入的 RPC 指令。
 export function createReader(forHost, tail = historyTail()) {
-  return async ({ threadId, threadIds, cursor, search, quick = false, startup = false, scope, revision } = {}) => {
+  return async ({ threadId, threadIds, cursor, search, quick = false, scope, revision } = {}) => {
     if (!forHost) return { unavailable: true };
     if (threadId != null && !isUsageId(threadId)) return { missing: true };
     if (cursor != null && (typeof cursor !== 'string' || cursor.length > 4096)) return { unavailable: true };
     const local = forHost('local');
     const request = (method, params, timeoutMs = 7500) => local.sendRequest(method, params, { timeoutMs });
     const filters = currentThreads;
-    // 侧栏和直链只查指定行的索引，不向浏览器转发标题、正文或其他会话。
+    // 独立历史页只查指定行的索引，不向浏览器转发标题、正文或其他会话。
     if (threadIds != null) {
       if (!Array.isArray(threadIds) || !threadIds.length || threadIds.length > 100 ||
           threadIds.some(id => typeof id !== 'string' || !isUsageId(id))) return { unavailable:true };
@@ -141,8 +109,6 @@ export function createReader(forHost, tail = historyTail()) {
       threadId, cursor: position, sortDirection: 'desc', limit: pageSize, deferImages: true,
       deferOutput: { commandExecution: true, mcpToolCall: true }
     }, timeoutMs);
-    // 启动文档走内部查询，公开 quick 请求仍只返回少量摘要。
-    if (startup && quick && !cursor) return startupPage(summary(thread), items);
     const messages = [], rows = [];
     const started = Date.now();
     let length = 0;

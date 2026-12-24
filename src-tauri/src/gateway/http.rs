@@ -252,7 +252,7 @@ async fn dispatch(
     // 只读入口也要求有效的当前实例会话，沿用所有 POST 的来源检查。
     if matches!(
         path.as_str(),
-        "/oc/history" | "/oc/history.js" | "/oc/history/read" | "/oc/history/release-idle"
+        "/oc/history" | "/oc/history.js" | "/oc/history/read"
     ) {
         return Ok(super::history::serve(&g, request, locale, &session).await);
     }
@@ -410,12 +410,7 @@ async fn dispatch(
         ));
     }
     let resource = module_resource(&resource);
-    // 登录、路径和功能开关检查全部在查询前完成。普通资源和文件直链不触发会话读取。
-    let history = entry
-        && !g.fixture
-        && !q.contains_key("oc_path")
-        && g.settings.read().await["enhancements"]["historyReader"] == true;
-    let mut preview = None;
+    // 首页和会话直链只取原生文档。是否能发起新任务由同一套桌面会话逻辑判断。
     let (status, kind, mut bytes) = if g.fixture {
         (
             200,
@@ -423,27 +418,10 @@ async fn dispatch(
             include_bytes!("../../../test/fixtures/browser.html").to_vec(),
         )
     } else {
-        let r = if history {
-            let (document, data) = tokio::join!(
-                g.attachment.resource("/index.html"),
-                super::history::initial(&g, conversation),
-            );
-            if let (Some(id), Some((_, true))) = (conversation, &data) {
-                // 已知由其他窗口持有的直链先交给只读页面，避免重复 resume 失败。
-                let mut redirect = response(303, "text/plain", "");
-                redirect.headers_mut().insert(
-                    "location",
-                    format!("/oc/history#thread={id}").parse().unwrap(),
-                );
-                return Ok(redirect);
-            }
-            preview = data.map(|(html, _)| html);
-            document?
-        } else {
-            g.attachment
-                .resource(if entry { "/index.html" } else { resource })
-                .await?
-        };
+        let r = g
+            .attachment
+            .resource(if entry { "/index.html" } else { resource })
+            .await?;
         if !entry {
             if r.status == 200 && (path.ends_with(".js") || path.ends_with(".mjs")) {
                 if let Some(source) = adapt_web_script(&r.bytes) {
@@ -462,14 +440,8 @@ async fn dispatch(
         (r.status, r.kind, r.bytes.to_vec())
     };
     if entry {
-        bytes = application_html(
-            &String::from_utf8(bytes).map_err(err)?,
-            conversation,
-            locale,
-            history,
-            preview.as_deref(),
-        )
-        .into_bytes();
+        bytes =
+            application_html(&String::from_utf8(bytes).map_err(err)?, conversation).into_bytes();
     }
     let mut page = response(status, &kind, bytes);
     // 跨来源的短效预览表单需要浏览器携带来源，路径和查询参数不进入 Referer。

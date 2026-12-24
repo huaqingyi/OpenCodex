@@ -113,48 +113,19 @@ test('首屏预览只取最近三条可见文字，限制长度且不修改完�
   assert.equal((await read({threadId})).messages.at(-1).text, long);
 });
 
-test('启动页携带连续整页，包含工具页时游标仍从上一批的边界继续', async () => {
-  const seen = [];
-  const read = createReader(() => ({sendRequest(method, params) {
-    if (method === 'thread/list') return {data:[thread]};
-    seen.push(params.cursor);
-    if (params.cursor === null) return { data:[agent('3'), user('2')], nextCursor:'page2' };
-    if (params.cursor === 'page2') return { data:[command], nextCursor:'page3' };
-    if (params.cursor === 'page3') return { data:[agent('1')], nextCursor:'big' };
-    return { data:[user('更早'.repeat(7000))], nextCursor:null };
-  }}));
-  const page = await read({threadId, quick:true, startup:true});
-  assert.equal(page.completePage, true);
-  assert.equal(page.next, 'big');
-  assert.deepEqual(page.messages.map(m => m.text), ['1','2','3']);
-  const older = await read({threadId, cursor:page.next});
-  assert.equal(older.messages[0].text.length, 14000);
-  assert.deepEqual(seen, [null,'page2','page3','big','big']);
-});
-
-test('首批超过字节上限时只返回摘要，不使用可能跳过消息的整页游标', async () => {
-  const read = createReader(() => ({sendRequest: method => method === 'thread/list'
-    ? {data:[thread]} : {data:[command, agent('🚂'.repeat(9000)), user('2'),agent('1'),user('0')], nextCursor:'old'}}));
-  const page = await read({threadId, quick:true, startup:true});
-  assert.equal(page.completePage, undefined);
-  assert.equal(page.next, null);
-  assert.equal(page.messages.length, 3);
-  assert.equal(page.messages.at(-1).shortened,true);
-  assert.equal(page.messages.at(-1).text.length,801);
-  assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 16384);
-});
-
-test('额外预读失败时仍能用第一批消息继续向前翻页', async () => {
-  const read = createReader(() => ({sendRequest(method, params) {
-    if (method === 'thread/list') return {data:[thread]};
-    if (params.cursor) throw Error('timeout');
-    return { data:[agent('完整内容'.repeat(400))], nextCursor:'more' };
-  }}));
-  const page = await read({threadId, quick:true, startup:true});
-  assert.equal(page.completePage,true);
-  assert.equal(page.messages[0].text.length,1600);
-  assert.equal(page.next,'more');
-  const quick = await read({threadId,quick:true});
-  assert.equal(quick.messages[0].shortened,true);
-  assert.equal(quick.next,null);
+// 已加载、空闲或未加载都只能查索引，不能把会话退订或泄漏正文。
+test('历史页检查占用只读指定会话索引，不泄漏标题和目录', async () => {
+  const id = '00112233-4455-6677-8899-aabbccddeeff', calls = [];
+  const forHost = () => ({
+    async sendRequest(method) {
+      calls.push(method);
+      return {data:[{id, status:{type:'idle'}, name:'private', cwd:'project'}, {id:'other'}]};
+    }
+  });
+  const read = createReader(forHost);
+  assert.deepEqual(await read({threadIds:[id,id]}),{threads:[{id,state:'idle'}]});
+  for (const threadIds of [[],[false],['bad'],Array(101).fill(id)]) {
+    assert.deepEqual(await read({threadIds}),{unavailable:true});
+  }
+  assert.deepEqual(calls,['thread/list']);
 });

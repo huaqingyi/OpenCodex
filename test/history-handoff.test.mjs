@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { waitForChat } from '../gateway/pages/wait-for-chat.js';
-import { hostBusy } from '../src/enhancements/history-reader/release.mjs';
 
 const id = '00112233-4455-6677-8899-aabbccddeeff';
 const free = {threads:[{id,state:'notLoaded'}]};
@@ -55,24 +54,4 @@ test('锁仍存在、状态未知、账号已经切换时不能进入完整聊�
     control.reset();
     assert.deepEqual(navigated,thread.id === id ? [] : ['reload']);
   }
-});
-
-test('桌面选中、未结束的网页和仍在处理的 RPC 均阻止退订', t => {
-  const peers = {live:true, clients:0, waiting:0};
-  const selected = [];
-  // 在本测试的独立环境模拟桌面路由与侧栏。
-  Object.assign(globalThis,{__ocRpc:{inspect:()=>peers},
-    location:{pathname:'/',hash:'',search:''},document:{body:{},querySelectorAll:()=>selected}});
-  t.after(()=>{ for (const key of ['__ocRpc','document','location']) delete globalThis[key]; });
-  assert.equal(hostBusy(id),false);
-  for (const key of ['clients','waiting','nativeBroken']) {
-    peers[key] = 1;
-    assert.equal(hostBusy(id),true);
-    peers[key] = 0;
-  }
-  location.pathname = '/local/' + id;
-  assert.equal(hostBusy(id),true);
-  location.pathname = '/';
-  selected.push({dataset:{appActionSidebarThreadId:'local:' + id}});
-  assert.equal(hostBusy(id),true);
 });

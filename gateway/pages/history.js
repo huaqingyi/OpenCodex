@@ -19,14 +19,12 @@ let cursor = null, search = '', active, signingOut = false;
 const displayed = new Set();
 const timeline = readingWindow(messages, messageRow);
 const newer = byId('newer');
-const activity = byId('activity'), handoff = byId('handoff'), result = byId('result'), release = byId('release');
-let releasing = false, waitingUntil = 0;
+const activity = byId('activity');
 const resume = waitForChat({
   id, button:byId('wait-chat'), label, post,
   expired() { clearContent(); location.reload(); },
   open(url) { if (!signingOut) location.replace(url); }
 });
-const released = label('已释放，可以在其他窗口继续。', 'Released. Continue in another window.');
 let revision, timer, running = false, locked = false, retryOlder = false, delay = 4000;
 function updateText(node, text) { if (node.textContent !== text) node.textContent = text; }
 function activityLabel(thread) {
@@ -70,13 +68,11 @@ function clearContent() {
   list.replaceChildren();
   clearTimeout(timer);
   revision = undefined;
-  waitingUntil = 0;
   running = locked = false;
   resume.reset();
   timeline.clear();
   newer.hidden = true;
-  activity.hidden = result.hidden = handoff.hidden = true;
-  result.textContent = '';
+  activity.hidden = true;
   activity.textContent = '';
   displayed.clear();
   byId('title').textContent = id ? label('只读会话', 'Read-only chat') : historyTitle;
@@ -85,18 +81,6 @@ function clearContent() {
   chat.hidden = Boolean(id);
   byId('latest').hidden = true;
   cursor = null;
-}
-function updateHandoff(thread) {
-  if (waitingUntil) {
-    if (!thread.idleHere || Date.now() >= waitingUntil) {
-      // 仅明确确认独立窗口卸载后才显示成功。若期间其他窗口接手，沿用只读提示。
-      waitingUntil = 0;
-      result.textContent = thread.state === 'notLoaded' && !thread.otherWriter ? released :
-        thread.otherWriter ? label('会话已由其他窗口接手。', 'The chat is now open in another window.') :
-        label('独立窗口仍在使用此会话。', 'The separate window still has this chat open.');
-    }
-  }
-  handoff.hidden = !!waitingUntil || thread.otherWriter || thread.state === 'active' || !thread.idleHere || thread.state !== 'idle';
 }
 function render(data, older, later = false) {
   if (id) {
@@ -108,7 +92,6 @@ function render(data, older, later = false) {
     chat.href = '/c/' + id;
     chat.hidden = locked;
     resume.update(data.thread);
-    updateHandoff(data.thread);
     activity.hidden = !running && !locked;
     updateText(activity, locked
       ? label('其他窗口正在使用此会话。可继续阅读，或点「解锁后进入」等待原窗口关闭会话，最多等 10 分钟。', 'Open in another window. Keep reading or choose “Open when free” to wait up to 10 minutes.')
@@ -156,15 +139,15 @@ async function post(path, body, controller) {
 function follow() {
   clearTimeout(timer);
   if (!id || document.hidden || signingOut || active || timeline.hasNewer ||
-      (!revision && !locked && !running && !waitingUntil)) return;
+      (!revision && !locked && !running)) return;
   timer = setTimeout(() => {
-    if ((waitingUntil || atEnd()) && !document.hidden) void loadPage(false, true);
+    if (atEnd() && !document.hidden) void loadPage(false, true);
     else follow();
-  }, waitingUntil ? 4000 : delay);
+  }, delay);
 }
 function atEnd() { return document.documentElement.scrollHeight - innerHeight - scrollY < 96; }
 async function loadPage(older = false, auto = false, later = false) {
-  if (signingOut || releasing || (older && (!cursor || active)) || (auto && active) ||
+  if (signingOut || (older && (!cursor || active)) || (auto && active) ||
       (later && (!timeline.hasNewer || active))) return;
   clearTimeout(timer);
   active?.abort();
@@ -174,7 +157,7 @@ async function loadPage(older = false, auto = false, later = false) {
   const olderAnchor = older ? messages.firstElementChild : later && messages.lastElementChild;
   const anchorTop = olderAnchor && olderAnchor.getBoundingClientRect().top;
   // 翻页期间保持按钮所占空间，避免视口在窄屏上来回跳动。
-  newer.disabled = release.disabled = more.disabled = true;
+  newer.disabled = more.disabled = true;
   if (!refreshing) more.hidden = !older;
   retry.hidden = true;
   refresh.disabled = !auto;
@@ -192,7 +175,6 @@ async function loadPage(older = false, auto = false, later = false) {
     const stick = !auto || atEnd();
     // 后台校验期间用户已经上翻且锚点失效时不清屏，下次回到尾部重新请求。
     if (auto && !stick && data.remove === undefined) {
-      if (waitingUntil && data.thread?.id === id) updateHandoff(data.thread);
       return;
     }
     statusBox.textContent = '';
@@ -222,7 +204,7 @@ async function loadPage(older = false, auto = false, later = false) {
   } finally {
     if (request === active) {
       active = undefined;
-      newer.disabled = release.disabled = more.disabled = refresh.disabled = false;
+      newer.disabled = more.disabled = refresh.disabled = false;
       more.textContent = moreLabel;
       follow();
     }
@@ -253,44 +235,6 @@ async function signOut() {
     statusBox.textContent = label('退出失败，请检查网络后再次退出。', 'Sign-out failed. Check your connection and try again.');
   }
 }
-// 主动交回空闲写入权，和只读刷新完全分离。发送超时不自动重试操作。
-byId('release-note').textContent = label('独立窗口仍占用这个空闲会话。要在其他窗口续写，可以在这里释放。', 'The separate window still holds this idle chat. Release it to continue elsewhere.');
-release.textContent = label('释放空闲会话', 'Release idle chat');
-release.onclick = async () => {
-  if (!isId(id) || handoff.hidden || releasing || signingOut || active || running || locked) return;
-  clearTimeout(timer);
-  const request = active = new AbortController();
-  releasing = release.disabled = more.disabled = refresh.disabled = true;
-  result.hidden = false;
-  result.textContent = label('正在检查会话状态…', 'Checking chat status…');
-  try {
-    const data = await post('/oc/history/release-idle', {threadId:id}, request);
-    if (active !== request) return;
-    waitingUntil = data.released ? 0 : Date.now() + 120000;
-    handoff.hidden = true;
-    result.textContent = data.released
-      ? released
-      : label('已请求释放，仍在等待原窗口关闭会话。', 'Release requested. Waiting for the original window.');
-  } catch (error) {
-    if (active !== request) return;
-    if (error.status === 401) { clearContent(); location.reload(); return; }
-    const reasons = new Map([
-      ['queued', label('尚未释放。会话中还有排队消息。', 'Messages are still queued in this chat.')],
-      ['terminal', label('尚未释放。会话中还有后台终端。', 'A background terminal is still open in this chat.')],
-      ['goal', label('尚未释放。会话中还有未完成的目标。', 'This chat still has an unfinished goal.')],
-      ['retry', label('暂时无法核实任务状态，请稍后重试。', 'Could not verify task status. Try again shortly.')]
-    ]);
-    result.textContent = reasons.get(error.reason) ?? (error.status === 409
-      ? label('尚未释放。请确认任务已结束，关闭完整聊天网页，并在独立窗口切换到其他会话。', 'Still in use. Wait for the task to finish, close full chat tabs and switch away in the separate window.')
-      : label('暂时无法确认是否释放，请刷新查看。', 'Release could not be confirmed. Refresh to check.'));
-  } finally {
-    if (active === request) {
-      active = undefined;
-      releasing = release.disabled = more.disabled = refresh.disabled = false;
-      void loadPage(false, true);
-    }
-  }
-};
 byId('latest').textContent = label('到末尾', 'Latest');
 byId('latest').onclick = goToLatest;
 byId('back').hidden = !id;
@@ -320,8 +264,8 @@ logout.onclick = signOut;
 document.addEventListener('visibilitychange', () => {
   resume.visibility();
   clearTimeout(timer);
-  if (!document.hidden && id && !active && !timeline.hasNewer && (revision || locked || running || waitingUntil)) {
-    if (waitingUntil || atEnd()) void loadPage(false, true);
+  if (!document.hidden && id && !active && !timeline.hasNewer && (revision || locked || running)) {
+    if (atEnd()) void loadPage(false, true);
     else follow();
   }
 });

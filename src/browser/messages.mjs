@@ -76,8 +76,6 @@ export function createMessages({
       return;
     }
     if (frame.op === 'settings') {
-      if (frame.value?.enhancements?.historyReader === false)
-        globalThis.__ocStartup?.disableHistory();
       (settings ?? effects).update(frame.value);
       return;
     }

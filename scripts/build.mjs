@@ -35,7 +35,7 @@ await build({
   // 网页运行时以内容寻址，避免请求磁盘上仅供开发的源码映射。
   sourcemap: 'external'
 });
-// 首屏不依赖完整桥接或桌面模块，直接随网关分发。
+// 只在原生页面解析时安装手势、占位交接和静态资源预加载。
 await build({
   entryPoints: [root + 'src/browser/startup.mjs'],
   outfile: root + 'dist/startup.js',

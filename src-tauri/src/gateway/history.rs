@@ -51,85 +51,6 @@ fn query(bytes: &[u8]) -> Option<Query> {
     Some(value)
 }
 
-// 首屏与分页接口共用相同的宿主权限筛选。限制等待时间，不让桌面忙碌阻塞整个页面。
-pub(super) async fn initial(g: &Gateway, conversation: Option<&str>) -> Option<(String, bool)> {
-    let thread_id = match conversation {
-        None => None,
-        Some(value) => Some(uuid::Uuid::parse_str(value).ok()?),
-    };
-    // 实际持锁时先查索引，独立于正文预读的时间和大小。未持锁的会话不增加任何桌面请求。
-    if let Some(id) = thread_id.filter(|id| writer_locked(&g.instance.codex_home(), *id)) {
-        let indexed = tokio::time::timeout(
-            std::time::Duration::from_millis(900),
-            g.attachment.read_history(json!({"threadIds":[id]})),
-        )
-        .await;
-        // 索引超时不代表其他窗口占用。归属未知时交回原生聊天核验，写入仍由宿主互斥。
-        let data = indexed.ok().and_then(Result::ok);
-        if indexed_elsewhere(data.as_ref(), id)
-            && writer_locked(&g.instance.codex_home(), id)
-            && g.settings.read().await["enhancements"]["historyReader"] == true
-        {
-            return Some((String::new(), true));
-        }
-    }
-    // 仅内部文档请求可以携带 startup，公开接口的 Query 拒绝该字段。
-    let q = json!({"threadId": thread_id, "quick": true, "startup": thread_id.is_some()});
-    let mut data = tokio::time::timeout(
-        std::time::Duration::from_millis(280),
-        g.attachment.read_history(q),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    if g.settings.read().await["enhancements"]["historyReader"] != true {
-        return None;
-    }
-    writer_state(g, &mut data);
-    let occupied = data["thread"]["otherWriter"] == true;
-    initial_data(&data, thread_id).map(|html| (html, occupied))
-}
-
-// 只有索引明确匹配未加载的目标且仍实际持锁时，才由网关改道。
-fn indexed_elsewhere(data: Option<&serde_json::Value>, id: uuid::Uuid) -> bool {
-    let Some(thread) = data.and_then(|d| d["threads"].get(0)) else {
-        return false;
-    };
-    thread["id"] == id.to_string() && thread["state"] == "notLoaded"
-}
-
-// 仅能嵌入当前目标的只读结果。JSON 放在属性中，转义所有能改变 HTML 结构的字符。
-fn initial_data(data: &serde_json::Value, thread_id: Option<uuid::Uuid>) -> Option<String> {
-    let complete = thread_id.is_some() && data["completePage"] == true;
-    let allowed = match thread_id {
-        Some(id) => {
-            data["thread"]["id"]
-                .as_str()
-                .and_then(|s| uuid::Uuid::parse_str(s).ok())
-                == Some(id)
-                && data["messages"]
-                    .as_array()
-                    .is_some_and(|list| list.len() <= if complete { 80 } else { 3 })
-        }
-        None => data["threads"]
-            .as_array()
-            .is_some_and(|list| list.len() <= 5),
-    };
-    if !allowed {
-        return None;
-    }
-    let value = data.to_string();
-    let limit = if complete { 32768 } else { 16384 };
-    (value.len() <= limit).then(|| {
-        value
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-            .replace('\'', "&#39;")
-    })
-}
-
 // 锁文件会在解锁后保留。仅读取当前账号可见会话的既有文件，使用非阻塞共享锁确认。
 // 当前宿主已加载的会话不据此判定为其他进程持有。绝不删除锁文件。
 fn other_writer(home: &std::path::Path, thread: &serde_json::Value) -> bool {
@@ -145,7 +66,7 @@ fn other_writer(home: &std::path::Path, thread: &serde_json::Value) -> bool {
     writer_locked(home, id)
 }
 
-pub(super) fn writer_locked(home: &std::path::Path, id: uuid::Uuid) -> bool {
+fn writer_locked(home: &std::path::Path, id: uuid::Uuid) -> bool {
     let path = home.join("thread-writer-locks").join(format!("{id}.lock"));
     if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return false;
@@ -171,78 +92,10 @@ fn writer_state(g: &Gateway, data: &mut serde_json::Value) {
         }
     } else if other_writer(&home, &data["thread"]) {
         data["thread"]["otherWriter"] = json!(true);
-    } else if isolated(g)
-        && data["thread"]["state"] == "idle"
-        && data["thread"]["id"]
-            .as_str()
-            .and_then(|s| uuid::Uuid::parse_str(s).ok())
-            .is_some_and(|id| writer_locked(&home, id))
-    {
-        data["thread"]["idleHere"] = json!(true);
     }
 }
 
-// 只有 Mac 独立窗口可提供本机空闲会话的主动退订。其他实例仍然只读。
-pub(super) fn isolated(g: &Gateway) -> bool {
-    cfg!(target_os = "macos")
-        && !g.fixture
-        && g.instance.kind == "daily"
-        && g.instance.private_access.isolated_window
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Release {
-    thread_id: uuid::Uuid,
-}
-
-// 只提交明确选取的单条会话。退订完成和实际文件锁释放分开检查。
-async fn release_idle(g: &Gateway, request: Request<Body>) -> Response {
-    if !isolated(g) {
-        return json_response(403, json!({"disabled":true}));
-    }
-    let headers = request.headers().clone();
-    let Some(q) = to_bytes(request.into_body(), 256)
-        .await
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Release>(&b).ok())
-    else {
-        return json_response(400, json!({"invalid":true}));
-    };
-    // 新的完整网页连接在本次检查结束后再注册。已断线、等待恢复的网页同样算占用。
-    let Ok(_guard) = g.connections.admission.try_lock() else {
-        return json_response(409, json!({"busy":true}));
-    };
-    if !g.connections.claims.lock().await.is_empty() || !g.connections.peers.lock().await.is_empty()
-    {
-        return json_response(409, json!({"busy":true}));
-    }
-    let home = g.instance.codex_home();
-    if !writer_locked(&home, q.thread_id) {
-        return json_response(409, json!({"unavailable":true}));
-    }
-    if g.session(&headers).await.is_none() {
-        return json_response(401, json!({"expired":true}));
-    }
-    let outcome = g.attachment.release_idle_history(q.thread_id, None).await;
-    match outcome.as_ref().ok().and_then(|data| data.as_str()) {
-        Some("busy") => json_response(409, json!({"busy":true})),
-        Some(reason @ ("queued" | "terminal" | "goal" | "retry")) => {
-            json_response(409, json!({"reason":reason}))
-        }
-        Some("unsubscribed") => {
-            g.connections.web_chats.lock().await.forget(q.thread_id);
-            // 桌面延迟结束订阅。让阅读页查询后续状态，不长时间阻塞新连接。
-            if writer_locked(&home, q.thread_id) {
-                json_response(202, json!({"released":false}))
-            } else {
-                json_response(200, json!({"released":true}))
-            }
-        }
-        _ => json_response(409, json!({"unavailable":true})),
-    }
-}
-
+// 历史查询只读取记录，网页的打开、关闭和重连均不改变桌面的会话订阅。
 pub(super) async fn serve(
     g: &Gateway,
     request: Request<Body>,
@@ -283,7 +136,6 @@ pub(super) async fn serve(
             "text/javascript; charset=utf-8",
             include_str!("../../../dist/history.js"),
         ),
-        ("/oc/history/release-idle", "POST") => release_idle(g, request).await,
         ("/oc/history/read", "POST") => {
             let headers = request.headers().clone();
             let Some(q) = to_bytes(request.into_body(), 16384)
@@ -324,45 +176,6 @@ pub(super) async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn preview_is_capped_escaped_and_scoped_to_the_requested_thread() {
-        let id = uuid::Uuid::new_v4();
-        let data =
-            json!({"thread":{"id":id}, "messages":[{"text":"\"><img onerror='x'>&amp;{{READ}}"}]});
-        let escaped = initial_data(&data, Some(id)).unwrap();
-        assert!(!escaped.contains(['<', '>', '"', '\'']));
-        assert!(escaped.contains("&amp;amp;"));
-        assert!(initial_data(&data, Some(uuid::Uuid::new_v4())).is_none());
-        assert!(initial_data(&data, None).is_none());
-        assert!(initial_data(&json!({"threads":vec![1;6]}), None).is_none());
-        assert!(initial_data(&json!({"threads":["a".repeat(17_000)]}), None).is_none());
-    }
-
-    #[test]
-    fn complete_startup_pages_must_fit_both_limits() {
-        let id = uuid::Uuid::new_v4();
-        let mut data = json!({"thread":{"id":id},"messages":vec!["会话";25],"next":"older"});
-        assert!(initial_data(&data, Some(id)).is_none());
-        data["completePage"] = json!(true);
-        assert!(initial_data(&data, Some(id)).is_some());
-        data["messages"] = json!(vec!["a"; 81]);
-        assert!(initial_data(&data, Some(id)).is_none());
-        data["messages"] = json!(["字".repeat(11000)]);
-        assert!(initial_data(&data, Some(id)).is_none());
-    }
-
-    #[test]
-    fn a_timeout_or_an_unrelated_thread_cannot_force_the_reader() {
-        let id = uuid::Uuid::new_v4();
-        assert!(!indexed_elsewhere(None, id));
-        for state in ["notLoaded", "unknown", "idle", "active", "systemError"] {
-            let result = json!({"threads":[{"id":id,"state":state}]});
-            assert_eq!(indexed_elsewhere(Some(&result), id), state == "notLoaded");
-            assert!(!indexed_elsewhere(Some(&result), uuid::Uuid::new_v4()));
-        }
-        assert!(!indexed_elsewhere(Some(&json!({"threads":[]})), id));
-    }
 
     #[test]
     fn only_other_live_writers_change_the_reading_mode() {

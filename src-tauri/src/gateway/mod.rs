@@ -9,7 +9,6 @@ mod inline;
 mod outbox;
 mod preview;
 mod tunnel;
-mod web_chats;
 mod websocket;
 use crate::{
     attachment::Attachment,

@@ -32,10 +32,6 @@ function installTabBranding() {
 }
 
 installTabBranding();
-// 独立首屏早于桌面桥接，旧版页面仍可直接启动。
-const startup = globalThis.__ocStartup;
-startup?.bridge();
-
 // 局域网 HTTP 不提供 randomUUID；使用安全随机字节补齐，供桥接与本机前端共用。
 if (typeof crypto.randomUUID !== 'function') {
   Object.defineProperty(crypto, 'randomUUID', {
@@ -66,7 +62,6 @@ const effects = enhancements(
 );
 const transport = createSession(id, next, {
   connected(rebuild) {
-    startup?.connected();
     session.connected(rebuild);
     appHost.connected(rebuild);
   }
@@ -88,7 +83,10 @@ const ports = createPorts({
   fault: (message) => session.fault(message)
 });
 const appHost = createAppHost({ transport, ports, session });
-const settings = webSettings(effects, startup?.ready);
+// 费率是辅助数据，等原生页面载入完成后再取，避免与聊天资源争用网络。
+const loaded = document.readyState === 'complete' ? undefined :
+  new Promise(resolve => window.addEventListener('load', resolve, {once:true}));
+const settings = webSettings(effects, loaded);
 const messages = createMessages({
   settings,
   appHost,
@@ -125,7 +123,6 @@ globalThis.__ocRequire = (name) => {
 window.addEventListener('beforeunload', event => {
   // 用户取消离开包含草稿的页面时，保留现有连接和输入。
   if (event?.defaultPrevented) return;
-  startup?.dispose();
   settings.dispose();
   stopDraftSync();
   removeAuthMenu();

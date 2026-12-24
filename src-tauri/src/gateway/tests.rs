@@ -128,88 +128,6 @@ mod integration {
             }
         }
     }
-    // 用临时写锁和两个真实的网关连接复现手机离开、重连和退出。
-    // 仅模拟最后的宿主退订，测试不会打开用户的桌面会话。
-    #[tokio::test]
-    async fn web_chat_waits_for_all_tabs_recovery_and_an_idle_task() {
-        use super::super::connections::Resume;
-        use super::super::outbox::Socket as Channel;
-        use std::time::{Duration, Instant};
-        let (root, _, running, base) = setup().await;
-        let g = &running.gateway;
-        let _cookie = login(&base).await;
-        let session = g
-            .auth
-            .lock()
-            .await
-            .sessions
-            .values()
-            .next()
-            .unwrap()
-            .clone();
-        let id = uuid::Uuid::new_v4();
-        let dir = root.join("thread-writer-locks");
-        std::fs::create_dir(&dir).unwrap();
-        let file = std::fs::File::create(dir.join(format!("{id}.lock"))).unwrap();
-        file.lock().unwrap();
-        let (first, _rx1, _) = Channel::channel();
-        let (second, _rx2, _) = Channel::channel();
-        let (third, _rx3, _) = Channel::channel();
-        let resume = |generation| {
-            Some(Resume {
-                gzip: false,
-                generation,
-                through: 0,
-                runtime: "mac".into(),
-            })
-        };
-        let gen = g
-            .register_connection("one", &session, &first, "a".into(), resume(None))
-            .await
-            .unwrap();
-        g.register_connection("two", &session, &second, "a".into(), None)
-            .await
-            .unwrap();
-        let c = &g.connections;
-        c.web_chats
-            .lock()
-            .await
-            .visit("mac", &format!("/local/{id}"));
-        let later = Instant::now() + Duration::from_secs(600);
-        let forbidden = |_, _| async { panic!("active client lost its subscription") };
-        g.detach_connection("two", &second, true).await;
-        c.release_web_chat(&root, later, forbidden).await;
-        g.detach_connection("one", &first, false).await;
-        c.release_web_chat(&root, later, forbidden).await;
-        g.register_connection("one", &session, &third, "b".into(), resume(gen))
-            .await
-            .unwrap();
-        g.detach_connection("one", &first, true).await;
-        c.release_web_chat(&root, later, forbidden).await;
-        assert_eq!(g.connections().await.0, 1);
-        g.end_owner(&session.owner, "test logout").await;
-        c.release_web_chat(&root, Instant::now(), forbidden).await;
-        c.release_web_chat(&root, later, |_, _| async { Some(json!("busy")) })
-            .await;
-        c.release_web_chat(&root, later + Duration::from_secs(10), forbidden)
-            .await;
-        assert!(history::writer_locked(&root, id));
-        c.release_web_chat(
-            &root,
-            later + Duration::from_secs(31),
-            |thread, marker| async move {
-                assert_eq!(thread, id);
-                assert_eq!(marker, "mac");
-                file.unlock().unwrap();
-                Some(json!("unsubscribed"))
-            },
-        )
-        .await;
-        assert!(!history::writer_locked(&root, id));
-        running.stop().await;
-        tokio::fs::remove_dir_all(root).await.unwrap();
-    }
-
     #[tokio::test]
     async fn foreground_probe_does_not_advance_replay_or_ack() {
         let (root, _, running, base) = setup().await;
@@ -246,6 +164,73 @@ mod integration {
         assert_eq!(settings["seq"], 3);
         assert_eq!(settings["value"]["op"], "settings");
         resumed.close(None).await.unwrap();
+        running.stop().await;
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    // 模拟手机发起任务后断线，重连时旧帧重复到达，随后继续发起下一条任务。
+    // 夹具只回显本地内容，使用真实连接核实两条请求各自只发给宿主一次。
+    #[tokio::test]
+    async fn reconnect_forwards_each_chat_submission_once() {
+        let (root, _, running, base) = setup().await;
+        let cookie = login(&base).await;
+        let id = uuid::Uuid::new_v4();
+        let mut ws = connect(&base, &cookie, &format!("{id}&resume=0")).await;
+        let hello: Value =
+            serde_json::from_str(&next_data(&mut ws).await.into_text().unwrap()).unwrap();
+        let generation = hello["generation"].as_str().unwrap();
+        next_data(&mut ws).await;
+        next_data(&mut ws).await;
+        let frame = |seq, ack| {
+            WsMessage::Text(json!({
+                "op":"ipc", "method":"invoke","id":seq, "channel":"codex_desktop:message-from-view",
+                "seq":seq, "ack":ack, "body":{"method":"turn/start", "params":{"threadId":id,"input":[{"type":"text","text":format!("sample {seq}")}]}}
+            }).to_string().into())
+        };
+        ws.send(frame(1, 2)).await.unwrap();
+        let ack: Value =
+            serde_json::from_str(&next_data(&mut ws).await.into_text().unwrap()).unwrap();
+        assert_eq!(ack["ack"], 1);
+        drop(ws);
+        let mut back = connect(
+            &base,
+            &cookie,
+            &format!("{id}&resume=2&generation={generation}"),
+        )
+        .await;
+        let hello: Value =
+            serde_json::from_str(&next_data(&mut back).await.into_text().unwrap()).unwrap();
+        assert_eq!(hello["generation"], generation);
+        assert_eq!(hello["ack"], 1);
+        let first: Value =
+            serde_json::from_str(&next_data(&mut back).await.into_text().unwrap()).unwrap();
+        assert_eq!(first["value"]["id"], 1);
+        back.send(frame(1, 3)).await.unwrap();
+        back.send(frame(2, 3)).await.unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            loop {
+                let packet: Value =
+                    serde_json::from_str(&next_data(&mut back).await.into_text().unwrap()).unwrap();
+                // 恢复时还会同步设置和路由，只有交给宿主的调用会带有 reply。
+                if packet["op"] == "frame" && packet["value"]["op"] == "reply" {
+                    break packet;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(reply["value"]["id"], 2);
+        let sent: Vec<_> = running
+            .gateway
+            .received
+            .lock()
+            .await
+            .iter()
+            .filter(|v| v["op"] == "ipc")
+            .map(|v| v["body"]["params"]["input"][0]["text"].clone())
+            .collect();
+        assert_eq!(sent, vec![json!("sample 1"), json!("sample 2")]);
+        back.close(None).await.unwrap();
         running.stop().await;
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
@@ -487,21 +472,17 @@ mod integration {
             .contains("frame-ancestors 'none'"));
         let html = page.text().await.unwrap();
         assert!(html.contains("/oc/history.js") && !html.contains("{{"));
-        // 读取权限本身不赋予普通网关退订能力。缺失认证或来源时更不能调用。
+        // 旧阅读页也不能再通过网关主动退订桌面会话。
         let release = format!("{url}/release-idle");
-        let payload = json!({"threadId": uuid::Uuid::new_v4()});
-        for (origin, logged_in, status) in
-            [(true, false, 401), (false, true, 403), (true, true, 403)]
-        {
-            let mut request = http.post(&release).json(&payload);
-            if origin {
-                request = request.header("origin", &base);
-            }
-            if logged_in {
-                request = request.header("cookie", &cookie);
-            }
-            assert_eq!(request.send().await.unwrap().status(), status);
-        }
+        let rejected = http
+            .post(&release)
+            .header("origin", &base)
+            .header("cookie", &cookie)
+            .json(&json!({"threadId": uuid::Uuid::new_v4()}))
+            .send()
+            .await
+            .unwrap();
+        assert!(rejected.status().is_client_error());
         assert_eq!(post().json(&json!({})).send().await.unwrap().status(), 403);
         assert_eq!(
             post()
@@ -734,65 +715,30 @@ mod integration {
 }
 
 #[test]
-fn startup_respects_feature_switch_and_preload_order() {
-    let html = r#"<html><head><meta name="codex-primary-runtime-preload" content="/assets/async/42.123456abcd.js"></head><body><div id="root"></div><script type="module" src="/assets/app.js"></script></body></html>"#;
+fn home_and_chat_keep_native_document_and_preload_order() {
+    let html = r#"<html><head><meta name="codex-primary-runtime-preload" content="/assets/async/42.123456abcd.js"></head><body><div id="root"><div class="startup-loader"></div></div><script type="module" src="/assets/1.123456abcd.js"></script><script type="module" src="/assets/2.123456abcd.js"></script></body></html>"#;
     let id = "00112233-4455-6677-8899-aabbccddeeff";
-    let render = |enabled| {
-        bootstrap::application_html(
-            html,
-            Some(id),
-            crate::locale::Locale::Chinese,
-            enabled,
-            Some("{{READ}}uniqueText"),
-        )
-    };
-    let active = render(true);
-    assert!(active.contains("{{READ}}uniqueText"));
-    assert!(active.contains(&format!("history#thread={id}")));
-    let order = [
-        "<aside data-oc-boot",
-        "<script src=\"/oc/start.",
-        "<script src=\"/oc/bootstrap.js",
-        "<script src=\"/oc/browser.",
-        "<script type=\"module\"",
-    ];
-    assert!(order
-        .windows(2)
-        .all(|pair| active.find(pair[0]).unwrap() < active.find(pair[1]).unwrap()));
-    let off = render(false);
-    assert!(!off.contains("uniqueText"));
-    assert!(off.contains(&format!("history#thread={id}\" hidden")));
-}
-
-#[test]
-fn home_and_chat_keep_native_module_order() {
-    let html = r#"<html><head><meta name="codex-primary-runtime-preload" content="/assets/async/42.123456abcd.js"></head><body><div id="root"></div><script type="module" src="/assets/1.123456abcd.js"></script><script type="module" src="/assets/2.123456abcd.js"></script></body></html>"#;
-    let render = |source: &str, id, history, preview| {
-        bootstrap::application_html(source, id, crate::locale::Locale::Chinese, history, preview)
-    };
-    let data = Some("encoded");
-    for original in [
-        render(html, None, true, data),
-        render(html, Some("direct"), true, data),
-        render(html, None, false, data),
-        render(html, None, true, None),
-        render(
-            &html.replacen("<script ", "<script async ", 1),
-            None,
-            true,
-            data,
-        ),
-        render(
-            &html.replace("/assets/1.", "https://test.invalid/1."),
-            None,
-            true,
-            data,
-        ),
-    ] {
-        // 即使最近会话已预读，也不能让桌面启动依赖额外的定时器或脚本重建。
-        assert!(!original.contains("<template"));
-        assert_eq!(original.matches("type=\"module\"").count(), 2);
-        assert!(original.find("/1.123456").unwrap() < original.find("/2.123456").unwrap());
+    for chat in [None, Some(id)] {
+        let page = bootstrap::application_html(html, chat);
+        assert_eq!(
+            page.contains(&format!("content=\"/local/{id}\"")),
+            chat.is_some()
+        );
+        assert!(!page.contains("/oc/history"));
+        assert!(!page.contains("data-oc-boot"));
+        assert!(!page.contains("<template"));
+        assert_eq!(page.matches("type=\"module\"").count(), 2);
+        let order = [
+            "<script src=\"/oc/start.",
+            "<script src=\"/oc/bootstrap.js",
+            "<script src=\"/oc/browser.",
+            "<div id=\"root\"><div class=\"startup-loader\"",
+            "/1.123456",
+            "/2.123456",
+        ];
+        assert!(order
+            .windows(2)
+            .all(|pair| page.find(pair[0]).unwrap() < page.find(pair[1]).unwrap()));
     }
 }
 

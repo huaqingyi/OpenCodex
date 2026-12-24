@@ -97,13 +97,7 @@ pub(super) static BROWSER: LazyLock<Script> =
 pub(super) static STARTUP: LazyLock<Script> =
     LazyLock::new(|| Script::new("start", include_str!("../../../dist/startup.js")));
 
-pub(super) fn application_html(
-    html: &str,
-    conversation: Option<&str>,
-    locale: crate::locale::Locale,
-    history: bool,
-    preview: Option<&str>,
-) -> String {
+pub(super) fn application_html(html: &str, conversation: Option<&str>) -> String {
     static HEAD: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)<head(?:\s[^>]*)?>").unwrap());
     static BODY: LazyLock<regex::Regex> =
@@ -123,38 +117,15 @@ pub(super) fn application_html(
             .into_owned();
     }
     let hints = format!(
-        r#"$0<base href="/">{initial}<link rel="preload" as="script" href="{}" fetchpriority="high"><link rel="preload" as="script" href="/oc/bootstrap.js"><link rel="preload" as="script" href="{}">"#,
+        r#"$0<base href="/">{initial}<style>html[data-oc-phone-gestures]{{touch-action:pan-x pan-y}}</style><link rel="preload" as="script" href="{}" fetchpriority="high"><link rel="preload" as="script" href="/oc/bootstrap.js"><link rel="preload" as="script" href="{}">"#,
         STARTUP.path, BROWSER.path
     );
     // 保留桌面模块的原始顺序和解析时机，首页与直链走同一条启动路径。
     let html = HEAD.replace(&html, hints.as_str());
-    let (loading, retry, read) = match locale {
-        crate::locale::Locale::Chinese => ("正在打开 Codex", "重新加载", "只读历史"),
-        crate::locale::Locale::English => ("Opening Codex", "Reload", "Read history"),
-    };
-    let url = conversation
-        .and_then(|id| uuid::Uuid::parse_str(id).ok())
-        .map(|id| format!("/oc/history#thread={id}"))
-        .unwrap_or_else(|| "/oc/history".into());
-    let panel = include_str!("../../../gateway/pages/startup.html")
-        .replace("{{LANG}}", locale.tag())
-        .replace("{{LOADING}}", loading)
-        .replace("{{READ}}", read)
-        .replace("{{RETRY}}", retry)
-        .replace("{{URL}}", &url)
-        .replace("{{HIDDEN}}", if history { "" } else { "hidden" })
-        // 会话内容必须最后替换，避免正文中的模板标记被误处理。
-        .replace(
-            "{{PREVIEW}}",
-            if history {
-                preview.unwrap_or_default()
-            } else {
-                ""
-            },
-        );
+    // 不注入另一层会话界面，保留桌面启动图标、编辑器和导航。
     BODY.replace(&html, |m: &regex::Captures| {
         format!(
-            r#"{}{panel}<script src="{}"></script>{runtime}"#,
+            r#"{}<script src="{}"></script>{runtime}"#,
             &m[0], STARTUP.path
         )
     })
