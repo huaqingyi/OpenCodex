@@ -45,6 +45,12 @@ await build({
   platform: 'browser',
   target: 'es2022'
 });
+// 独立阅读页只打包分页、增量和视口模块，不引入桌面运行时。
+await build({
+  entryPoints: [root + 'gateway/pages/history.js'],
+  outfile: root + 'dist/history.js',
+  bundle: true, minify: true, format: 'iife', platform: 'browser', target: 'es2022'
+});
 console.log('OpenCodex browser build complete');
 // 分开打包客户端和无界面模式需要的启动器服务，桌面客户端只加载前者。
 for (const [entry, globalName] of [

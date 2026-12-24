@@ -405,6 +405,21 @@ mod integration {
             .contains("frame-ancestors 'none'"));
         let html = page.text().await.unwrap();
         assert!(html.contains("/oc/history.js") && !html.contains("{{"));
+        // 读取权限本身不赋予普通网关退订能力。缺失认证或来源时更不能调用。
+        let release = format!("{url}/release-idle");
+        let payload = json!({"threadId": uuid::Uuid::new_v4()});
+        for (origin, logged_in, status) in
+            [(true, false, 401), (false, true, 403), (true, true, 403)]
+        {
+            let mut request = http.post(&release).json(&payload);
+            if origin {
+                request = request.header("origin", &base);
+            }
+            if logged_in {
+                request = request.header("cookie", &cookie);
+            }
+            assert_eq!(request.send().await.unwrap().status(), status);
+        }
         assert_eq!(post().json(&json!({})).send().await.unwrap().status(), 403);
         assert_eq!(
             post()

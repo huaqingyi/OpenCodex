@@ -252,9 +252,9 @@ async fn dispatch(
     // 只读入口也要求有效的当前实例会话，沿用所有 POST 的来源检查。
     if matches!(
         path.as_str(),
-        "/oc/history" | "/oc/history.js" | "/oc/history/read"
+        "/oc/history" | "/oc/history.js" | "/oc/history/read" | "/oc/history/release-idle"
     ) {
-        return Ok(super::history::serve(&g, request, locale).await);
+        return Ok(super::history::serve(&g, request, locale, &session).await);
     }
     if previews && method == "GET" {
         return Ok(super::preview::listing(&g, locale).await);
@@ -264,17 +264,9 @@ async fn dispatch(
     }
     if path == "/oc/logout" && method == "POST" {
         g.auth.lock().await.revoke(&session.owner);
+        g.attachment.forget_history(&session.owner).await;
         g.previews.lock().await.remove(&session.owner);
-        for peer in g
-            .connections
-            .peers
-            .lock()
-            .await
-            .values()
-            .filter(|p| p.owner == session.owner)
-        {
-            peer.close(4001, "Logged out");
-        }
+        g.end_owner(&session.owner, "Logged out").await;
         let mut r = json_response(200, json!({"ok":true}));
         r.headers_mut().insert(
             "set-cookie",
@@ -436,7 +428,16 @@ async fn dispatch(
                 g.attachment.resource("/index.html"),
                 super::history::initial(&g, conversation),
             );
-            preview = data;
+            if let (Some(id), Some((_, true))) = (conversation, &data) {
+                // 已知由其他窗口持有的直链先交给只读页面，避免重复 resume 失败。
+                let mut redirect = response(303, "text/plain", "");
+                redirect.headers_mut().insert(
+                    "location",
+                    format!("/oc/history#thread={id}").parse().unwrap(),
+                );
+                return Ok(redirect);
+            }
+            preview = data.map(|(html, _)| html);
             document?
         } else {
             g.attachment

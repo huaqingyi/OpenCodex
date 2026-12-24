@@ -176,7 +176,10 @@ function begin(panel) {
         for (const row of data.threads.slice(0, 5)) {
           if (/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(row.id)) {
             const link = put(preview, 'a', row.title || label('未命名会话', 'Untitled chat'));
-            link.href = '/c/' + row.id;
+            // 远程浏览先走只读时间线。明确进入完整界面才启动原生会话和写入订阅。
+            link.href = '/oc/history#thread=' + row.id;
+            if (row.otherWriter) link.prepend(label('只读 · ', 'Read only · '));
+            else if (row.state === 'active') link.prepend(label('进行中 · ', 'Running · '));
           }
         }
       }
