@@ -4,6 +4,7 @@ import { panelRoute, routeKey } from './adapter.mjs';
 import { previewChannel, dimensions } from './channel.mjs';
 import { previewTabs } from './tabs.mjs';
 import { bindInput } from './input.mjs';
+import { previewGate } from './intent.mjs';
 
 const { t } = createI18n(messages);
 const label = key => t('enhancements.browserPreview.' + key);
@@ -34,6 +35,10 @@ function mount(viewport, manager, route, getClientId) {
   retry.style.cssText = 'cursor:pointer;text-decoration:underline;padding:8px';
   retry.textContent = label('retry');
   notice.append(message, retry);
+  const badge = document.createElement('span');
+  badge.style.cssText = 'position:absolute;bottom:8px;left:50%;transform:translateX(-50%);pointer-events:none;background:#18181bcc;color:white;font-size:12px;padding:5px 10px;border-radius:10px;white-space:nowrap';
+  badge.textContent = label('watching');
+  badge.hidden = true;
   // 网页端的空 webview 可能稍后挂载或重建。只让当前会话和标签的占位层穿透；
   // 样式归面板所有，切换标签或关闭预览时随根节点移除。
   const passthrough = document.createElement('style');
@@ -42,12 +47,29 @@ function mount(viewport, manager, route, getClientId) {
   passthrough.textContent = '[data-browser-sidebar-webview]:has(webview' +
     '[data-browser-sidebar-conversation-id="' + conversation + '"]' +
     '[data-browser-sidebar-browser-tab-id="' + tab + '"]){pointer-events:none!important}';
-  root.append(passthrough, canvas, keyboard, notice);
+  root.append(passthrough, canvas, keyboard, badge, notice);
   viewport.append(root);
   const tabs = previewTabs(root, route.browserTabId);
   const input = bindInput(canvas, keyboard, event => channel.input(event));
+  const controller = viewport.closest('[data-app-shell-tab-panel-controller]');
+  // 只拦截本标签的地址栏和页面控件，标签栏仍可关闭或切换。
+  const block = event => {
+    if (badge.hidden || root.contains(event.target)) return;
+    if (event.type === 'keydown' && (event.key === 'Escape' || event.key === 'Tab')) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const guarded = ['click', 'pointerdown', 'keydown', 'beforeinput'];
+  for (const name of guarded) controller?.addEventListener(name, block, true);
   const channel = previewChannel({
     canvas, route, getClientId, focus: input.focus,
+    mode(watching) {
+      // 仅当前预览暂停交互。旁观时保留桌面任务的画面比例。
+      badge.hidden = !watching;
+      canvas.style.objectFit = watching ? 'contain' : 'fill';
+      canvas.inert = keyboard.disabled = watching;
+      if (watching) keyboard.blur();
+    },
     status(name, allowRetry) {
       notice.style.display = name ? 'flex' : 'none';
       retry.hidden = !allowRetry;
@@ -62,6 +84,7 @@ function mount(viewport, manager, route, getClientId) {
   return {
     key: routeKey(route.conversationId, route.browserTabId), viewport, root, tabs,
     dispose() {
+      for (const name of guarded) controller?.removeEventListener(name, block, true);
       tabs.dispose();
       channel.dispose();
       input.dispose();
@@ -72,7 +95,7 @@ function mount(viewport, manager, route, getClientId) {
 }
 
 export function browserPanel(discover, getClientId) {
-  let active, enabled = false, manager, pending, unsubscribe, retry, frame;
+  let active, enabled = false, manager, pending, unsubscribe, retry, frame, gate;
   function clear() {
     active?.dispose();
     active = undefined;
@@ -82,7 +105,7 @@ export function browserPanel(discover, getClientId) {
   }
   function refresh() {
     frame = undefined;
-    if (!enabled || document.hidden) return clear();
+    if (!enabled || document.hidden || !gate.check()) return clear();
     const inputs = document.querySelectorAll(address);
     for (const input of inputs) {
       const panel = input.closest('[data-app-shell-tab-panel-controller][data-tab-id]');
@@ -122,6 +145,8 @@ export function browserPanel(discover, getClientId) {
   function stop() {
     if (!enabled) return;
     enabled = false;
+    gate.dispose();
+    gate = undefined;
     clear();
     clearTimeout(retry);
     retry = undefined;
@@ -139,12 +164,14 @@ export function browserPanel(discover, getClientId) {
       if (!next) return stop();
       if (enabled) return;
       enabled = true;
+      gate = previewGate(schedule);
       document.addEventListener('visibilitychange', visibility);
       window.addEventListener('pagehide', clear);
       window.addEventListener('pageshow', schedule);
       window.addEventListener('resize', schedule);
       schedule();
     },
+    leave() { gate?.clear(); clear(); },
     render: schedule,
     dispose: stop
   };

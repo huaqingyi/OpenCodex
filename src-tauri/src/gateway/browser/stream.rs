@@ -52,15 +52,25 @@ pub(super) async fn run(
     viewer: &Viewer,
     socket: &mut WebSocket,
     live: &Live,
-    open: &Open,
+    open: &mut Open,
     contents: u64,
     page: &Page,
+    watching: bool,
 ) -> Result<(), &'static str> {
     let (mut w, mut h) = (open.width, open.height);
-    timeout(LIMIT, page.resize(w, h))
-        .await
-        .map_err(|_| "resize timeout")?
-        .map_err(|_| "cannot resize")?;
+    // 自动化任务拥有页面时只能看画面，连接与断开都不触碰其设备模拟。
+    send(
+        socket,
+        Message::Text(json!({"watching":watching}).to_string().into()),
+    )
+    .await
+    .ok_or("socket")?;
+    if !watching {
+        timeout(LIMIT, page.resize(w, h, 1.0))
+            .await
+            .map_err(|_| "resize timeout")?
+            .map_err(|_| "cannot resize")?;
+    }
     let mut snapshot = Value::Null;
     let mut last_jpeg = String::new();
     let mut interaction = Instant::now();
@@ -72,8 +82,11 @@ pub(super) async fn run(
     let mut window = CaptureWindow::default();
     let mut pending = None;
     let mut stale = false;
+    let mut navigation = None;
     let mut presented = false;
     let mut capturing = false;
+    let mut measure = !watching;
+    let mut settle = None;
     let mut waiting: Option<Instant> = None;
     loop {
         // 在每轮验证中检查主连接、设置、实例及内容编号。原生页面被替换后禁止沿用旧通道。
@@ -92,18 +105,40 @@ pub(super) async fn run(
             {
                 return Err("inactive");
             }
-            let mut info = target::resolve(live, &viewer.client, open, Some(contents))
+            let mut info = target::resolve(live, &viewer.client, open, Some(contents), false)
                 .await
                 .ok_or("page unavailable")?;
             if info["contents"] != contents {
                 return Err("page changed");
             }
+            if (info["busy"] == true) != watching {
+                return Err("mode");
+            }
             capturing = info["capturing"] == true;
             if snapshot != info["snapshot"] {
                 let next = info["snapshot"].take();
                 if snapshot["url"] != next["url"] || snapshot["isLoading"] != next["isLoading"] {
+                    if !watching {
+                        // 跨页时先恢复手机排版，避免把上一个桌面站的宽度带到响应式页面。
+                        if (w, h) != (open.width, open.height) {
+                            (w, h) = (open.width, open.height);
+                            timeout(LIMIT, page.resize(w, h, 1.0))
+                                .await
+                                .map_err(|_| "resize timeout")?
+                                .map_err(|_| "cannot resize")?;
+                        }
+                        measure = true;
+                        settle = None;
+                    }
                     // 跨页面或更换视口后，旧截图和迟到的确认不能重新启用旧画面的输入。
                     stale = pending.is_some();
+                    // Chromium 在导航中会遗弃旧合成器的回调。等待新页面结束加载后再抓图，
+                    // 长时间加载的网页仍可显示已经绘制的内容。
+                    navigation = if next["isLoading"] == true {
+                        Some(Instant::now() + Duration::from_millis(1200))
+                    } else {
+                        None
+                    };
                     last_jpeg.clear();
                     presented = false;
                 }
@@ -115,7 +150,7 @@ pub(super) async fn run(
                 send(socket, Message::Text(data.into()))
                     .await
                     .ok_or("socket")?;
-                capture = Instant::now();
+                capture = navigation.unwrap_or_else(Instant::now);
             }
             // 桌面短暂采集缩略图时只让出取帧机会，心跳和操作继续有序处理。
             verify = Instant::now()
@@ -130,16 +165,33 @@ pub(super) async fn run(
         tokio::select! {
             _=sleep_until(verify)=>{},
             _=sleep_until(capture), if pending.is_none() && waiting.is_none() && !capturing=>{
+                // 只在打开、翻页和改变尺寸后检查溢出。补查一次延迟排版，静止时不轮询布局。
+                if !watching && open.width<1024 && (measure || settle.is_some_and(|at| Instant::now()>=at)) {
+                    settle=measure.then(||Instant::now()+Duration::from_millis(850));
+                    measure=false;
+                    if let Ok(Some(content))=timeout(Duration::from_millis(550),page.content_width()).await {
+                        let (width,height,scale)=target::layout(open.width,open.height,content);
+                        if width>w {
+                            timeout(LIMIT,page.resize(width,height,scale)).await.map_err(|_|"resize timeout")?.map_err(|_|"cannot resize")?;
+                            (w,h)=(width,height);
+                            presented=false;
+                            last_jpeg.clear();
+                            settle=None;
+                        }
+                    }
+                }
                 // 只有一个未完成的 CDP 请求，直接在当前任务轮询。等截图时仍可收心跳、关闭和输入。
                 stale=false;
-                pending=Some(Box::pin(timeout_at(window.deadline(Instant::now()),page.capture())));
+                let now = Instant::now();
+                let until = window.deadline(now).min(now+Duration::from_millis(1800));
+                pending=Some(Box::pin(timeout_at(until,page.capture())));
             }
             result=async { pending.as_mut().unwrap().await }, if pending.is_some()=>{
                 pending=None;
                 let result=result.map_err(|_|"capture timeout")?;
                 if stale || capturing {
                     window.until=None;
-                    capture=Instant::now();
+                    capture=navigation.unwrap_or_else(Instant::now);
                     continue;
                 }
                 let Some(jpeg)=result else {
@@ -157,7 +209,7 @@ pub(super) async fn run(
                     waiting=Some(Instant::now());
                 }
                 // 光标闪烁、广告动画等不会无限延长高频截图，只有用户操作才提频。
-                capture=Instant::now()+cadence(interaction.elapsed());
+                capture=Instant::now()+if watching {Duration::from_millis(500)} else {cadence(interaction.elapsed())};
             }
             message=socket.recv()=>{
                 seen=Instant::now();
@@ -183,11 +235,15 @@ pub(super) async fn run(
                         continue
                     }
                     Event::Ping{}=>{send(socket,Message::Text(r#"{"pong":true}"#.into())).await.ok_or("socket")?;continue}
+                    _ if watching => continue,
                     Event::Resize{width,height}=>{
                         if !input::valid_size(width,height){return Err("size")}
-                        if (w,h)==(width,height){continue}
+                        if (open.width,open.height)==(width,height){continue}
                         (w,h)=(width,height);
-                        timeout(LIMIT,page.resize(w,h)).await.map_err(|_|"resize timeout")?.map_err(|_|"cannot resize")?;
+                        (open.width,open.height)=(w,h);
+                        timeout(LIMIT,page.resize(w,h,1.0)).await.map_err(|_|"resize timeout")?.map_err(|_|"cannot resize")?;
+                        measure=true;
+                        settle=None;
                         stale=pending.is_some();
                         last_jpeg.clear();
                         presented=false;

@@ -22,9 +22,22 @@ async function paint(canvas, data, current) {
   }
 }
 
-export function previewChannel({ canvas, route, getClientId, status, snapshot, focus }) {
+// 错误仅映射固定状态。只有同一视图可以恢复，不提交新网址或重放输入。
+export function recovery(reason, attempt) {
+  const label = new Map([
+    ['occupied','busy'], ['capacity','capacity'], ['mode','connecting'], ['missing','missing'],
+    ['transfer','transfer'], ['loading','loading'], ['identity','identity'], ['target','identity'],
+    ['target timeout','identity'], ['capture timeout','capture'], ['capture unavailable','capture'],
+    ['first frame','capture'], ['page changed','loading'], ['page unavailable','loading']
+  ]).get(reason);
+  const stop = attempt >= 4 || (reason === 'missing' && attempt >= 2);
+  return { status: label || (stop ? 'disconnected' : 'waiting'),
+    delay: stop ? null : Math.min(3200, (reason === 'occupied' ? 850 : 250) * 2 ** (attempt - 1)) };
+}
+
+export function previewChannel({ canvas, route, getClientId, status, snapshot, focus, mode }) {
   let ws, retry, pulse, resize, attempt = 0, disposed = false, rendered = false;
-  let lastResponse, busy, size;
+  let lastResponse, watching = false, size, deadline, stopped = false;
   const usable = () => !disposed && !document.hidden && canvas.isConnected;
   function send(packet) {
     if (ws?.readyState !== 1 || !usable()) return;
@@ -38,6 +51,7 @@ export function previewChannel({ canvas, route, getClientId, status, snapshot, f
     clearInterval(pulse);
     clearTimeout(retry);
     clearTimeout(resize);
+    clearTimeout(deadline);
     retry = resize = pulse = undefined;
     const previous = ws;
     ws = undefined;
@@ -51,12 +65,18 @@ export function previewChannel({ canvas, route, getClientId, status, snapshot, f
   function connect() {
     disconnect();
     if (!usable() || !(size = dimensions(canvas))) return;
-    busy = false;
+    let reason;
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const current = ws = new WebSocket(protocol + '//' + location.host +
       '/oc/browser?client=' + encodeURIComponent(getClientId()));
     current.binaryType = 'arraybuffer';
     lastResponse = performance.now();
+    deadline = setTimeout(() => {
+      if (ws === current && !rendered) {
+        reason = 'first frame';
+        current.close();
+      }
+    }, 9500);
     current.onopen = () => {
       if (ws === current) send({ ...route, ...size });
     };
@@ -71,13 +91,15 @@ export function previewChannel({ canvas, route, getClientId, status, snapshot, f
       try {
         if (typeof data === 'string') {
           const info = JSON.parse(data);
-          if (info.busy) busy = true;
+          if (info.busy) reason = 'occupied';
+          if (typeof info.watching === 'boolean') mode(watching = info.watching);
           if (info.snapshot) snapshot(info.snapshot);
           if (typeof info.editable === 'boolean') focus(info.editable);
           return;
         }
         await paint(canvas, data, () => ws === current && usable());
         if (ws !== current || !usable()) return;
+        clearTimeout(deadline);
         if (!rendered) status();
         rendered = true;
         attempt = 0;
@@ -86,15 +108,15 @@ export function previewChannel({ canvas, route, getClientId, status, snapshot, f
         current.close();
       }
     };
-    current.onclose = () => {
+    current.onclose = event => {
       if (ws !== current) return;
       disconnect();
       if (!usable()) return;
       attempt++;
-      status(busy ? 'busy' : attempt >= 5 ? 'disconnected' : 'waiting', true);
-      // 忙碌时让出原生标签，重连有次数上限，手动重试或恢复网络可重新开始。
-      if (attempt < 9)
-        retry = setTimeout(connect, Math.min(5000, (busy ? 900 : 220) * 2 ** (attempt - 1)));
+      const next = recovery(reason || event.reason, attempt);
+      status(next.status, true);
+      stopped = next.delay == null;
+      if (!stopped) retry = setTimeout(connect, next.delay);
     };
   }
   const observer = new ResizeObserver(() => {
@@ -102,7 +124,7 @@ export function previewChannel({ canvas, route, getClientId, status, snapshot, f
     resize = setTimeout(() => {
       const next = dimensions(canvas);
       if (!next) return disconnect();
-      if (!ws && !retry && usable()) return connect();
+      if (!ws && !retry && !stopped && usable()) return connect();
       if (size?.width === next.width && size?.height === next.height) return;
       size = next;
       send({ op: 'resize', ...next });
@@ -111,6 +133,7 @@ export function previewChannel({ canvas, route, getClientId, status, snapshot, f
   observer.observe(canvas);
   function reconnect() {
     attempt = 0;
+    stopped = false;
     status('connecting');
     connect();
   }
@@ -118,7 +141,7 @@ export function previewChannel({ canvas, route, getClientId, status, snapshot, f
   window.addEventListener('online', reconnect);
   return {
     reconnect,
-    input(event) { if (rendered) send(event); },
+    input(event) { if (rendered && !watching) send(event); },
     dispose() {
       disposed = true;
       observer.disconnect();

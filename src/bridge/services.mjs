@@ -228,7 +228,8 @@ export function adaptServices(services, { Target, Ticket, ui, client, peer, subs
       if (request?.visible) preview?.registerBrowserPreview?.(client, request);
     }
     runPageCommand(request) {
-      if (!preview?.browserPreviewEnabled?.()) return 'page-unavailable';
+      if (!preview?.browserPreviewEnabled?.() || preview?.browserPreviewWatching?.(client, request))
+        return 'page-unavailable';
       return browser.runPageCommand(request);
     }
   }
