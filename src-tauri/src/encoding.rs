@@ -9,7 +9,8 @@ use flate2::{write::GzEncoder, Compression};
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
-    io::Write,
+    io::{Read, Write},
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, OnceLock},
 };
 
@@ -19,7 +20,16 @@ static CACHE: LazyLock<Mutex<VecDeque<(String, usize, Slot)>>> = LazyLock::new(D
 
 // HTTP 和 WebSocket 共用压缩策略，只有 HTTP 表示需要 ETag 和缓存
 pub(crate) fn gzip_if_smaller(data: &[u8]) -> Option<Bytes> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    gzip_level(data, Compression::fast())
+}
+
+// 长会话与桌面初始化流的主要耗时在公网传输，使用中档压缩减少重复 JSON 字段。
+pub(crate) fn gzip_balanced(data: &[u8]) -> Option<Bytes> {
+    gzip_level(data, Compression::new(5))
+}
+
+fn gzip_level(data: &[u8], level: Compression) -> Option<Bytes> {
+    let mut encoder = GzEncoder::new(Vec::new(), level);
     encoder.write_all(data).ok()?;
     let bytes = encoder.finish().ok()?;
     if bytes.len() >= data.len() {
@@ -28,9 +38,51 @@ pub(crate) fn gzip_if_smaller(data: &[u8]) -> Option<Bytes> {
     Some(bytes.into())
 }
 
+// 只在不可变脚本和样式首次协商时查看离线压缩结果。文件名基于实际修补后的内容，
+// 读入和展开都受原文长度限制，损坏、过期或解码不一致时按正常速度即时压缩。
+#[derive(Clone)]
+pub(crate) struct StaticCache(pub PathBuf);
+
+fn verified_brotli(directory: &Path, source: &[u8]) -> Option<Bytes> {
+    let path = directory.join(format!("{}.br", crate::assets::fingerprint(source)));
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() >= source.len() as u64 {
+        return None;
+    }
+    let mut data = Vec::with_capacity(meta.len() as usize);
+    std::fs::File::open(path)
+        .ok()?
+        .take(source.len() as u64)
+        .read_to_end(&mut data)
+        .ok()?;
+    if data.len() as u64 != meta.len() {
+        return None;
+    }
+    let mut decoder = brotli::Decompressor::new(&data[..], 65536);
+    let mut buffer = [0u8; 32768];
+    let mut offset = 0;
+    loop {
+        let count = decoder.read(&mut buffer).ok()?;
+        if count == 0 {
+            break;
+        }
+        if source.get(offset..offset + count) != Some(&buffer[..count]) {
+            return None;
+        }
+        offset += count;
+    }
+    drop(decoder);
+    (offset == source.len()).then(|| Bytes::from(data))
+}
+
 // 大型、带指纹的客户端脚本可复用压缩结果。动态响应与实时消息仍用快速 gzip。
-fn compress(data: &Bytes, coding: &str) -> Compressed {
-    let bytes = if coding == "br" {
+fn compress(data: &Bytes, coding: &str, cache: Option<&Path>) -> Compressed {
+    let offline = cache
+        .filter(|_| coding == "br")
+        .and_then(|dir| verified_brotli(dir, data));
+    let bytes = if let Some(output) = offline {
+        output
+    } else if coding == "br" {
         let mut encoder = brotli::CompressorWriter::new(Vec::new(), 65536, 4, 22);
         encoder.write_all(data).ok()?;
         let output = encoder.into_inner();
@@ -134,8 +186,10 @@ pub async fn negotiate(mut res: Response, headers: &HeaderMap, precompressed: bo
     {
         res.headers_mut()
             .append("vary", "Accept-Encoding".parse().unwrap());
+        let cache = res.extensions_mut().remove::<StaticCache>();
+        let min_size = if cache.is_some() { 100000 } else { 131072 };
         let large_asset = res.headers().contains_key("etag")
-            && len.is_some_and(|n| (131072..=16777216).contains(&n));
+            && len.is_some_and(|n| (min_size..=16777216).contains(&n));
         if let Some(coding) = select_coding(headers, large_asset) {
             let tag = res
                 .headers()
@@ -159,8 +213,12 @@ pub async fn negotiate(mut res: Response, headers: &HeaderMap, precompressed: bo
             } else {
                 let source = bytes.clone();
                 tokio::task::spawn_blocking(move || match slot {
-                    Some(slot) => slot.get_or_init(|| compress(&source, coding)).clone(),
-                    None => compress(&source, coding),
+                    Some(slot) => slot
+                        .get_or_init(|| {
+                            compress(&source, coding, cache.as_ref().map(|c| c.0.as_path()))
+                        })
+                        .clone(),
+                    None => compress(&source, coding, None),
                 })
                 .await
                 .ok()
@@ -207,6 +265,30 @@ mod tests {
             .header("etag", "\"v1\"")
             .body(Body::from("example();".repeat(800)))
             .unwrap()
+    }
+    #[test]
+    fn offline_brotli_checks_full_uncompressed_content() {
+        // 交换同长度文件、截断或长度超限时必须回退，不能用错误内容污染长期浏览器缓存。
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let source = Bytes::from("test value".repeat(16000));
+        let file = dir.join(format!("{}.br", crate::assets::fingerprint(&source)));
+        assert!(verified_brotli(&dir, &source).is_none());
+        let (good, _) = compress(&source, "br", None).unwrap();
+        std::fs::write(&file, &good).unwrap();
+        assert_eq!(verified_brotli(&dir, &source).unwrap(), good);
+        for wrong in [
+            Bytes::from("test valuf".repeat(16000)),
+            Bytes::from("test value".repeat(16001)),
+            Bytes::from("test value".repeat(15999)),
+        ] {
+            let (bad, _) = compress(&wrong, "br", None).unwrap();
+            std::fs::write(&file, bad).unwrap();
+            assert!(verified_brotli(&dir, &source).is_none());
+        }
+        std::fs::write(&file, &good[..good.len() / 2]).unwrap();
+        assert!(verified_brotli(&dir, &source).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
     #[tokio::test]
     async fn static_asset_variants_round_trip_and_cache_independently() {

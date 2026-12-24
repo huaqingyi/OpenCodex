@@ -11,6 +11,14 @@ use std::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
+// 只对固定内容生成 URL，不在缓存键中包含任何登录或请求参数。
+pub fn fingerprint(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 const MIB: usize = 1024 * 1024;
 const MAX_ENTRY_BYTES: usize = 16 * MIB;
 static POOL: LazyLock<Mutex<VecDeque<Entry>>> = LazyLock::new(Default::default);
@@ -73,8 +81,9 @@ pub fn policy(uri: &str) -> Policy {
     {
         return Policy::Immutable;
     }
-    // 本机异步 chunk 的名称形如 710843.f4148803f3.js；未知命名采用内容校验。
-    if path.starts_with("/assets/async/")
+    // 入口和异步模块都采用「编号.内容指纹」；只认这两个目录，不扩大用户文件的缓存范围。
+    if (path.strip_prefix("/assets/async/") == Some(file)
+        || (ext == "js" && path.strip_prefix("/assets/") == Some(file)))
         && matches!(ext, "js" | "css")
         && stem.split_once('.').is_some_and(|(id, h)| {
             !id.is_empty()
@@ -268,6 +277,15 @@ mod tests {
     #[test]
     fn classify_only_public_build_assets() {
         assert_eq!(policy(CHUNK), Policy::Immutable);
+        assert_eq!(policy("/assets/123.abcdefabcd.js"), Policy::Immutable);
+        for name in [
+            "/assets/123.abcdefabcd.css",
+            "/assets/main.abcdefabcd.js",
+            "/assets/async/dir/123.abcdefabcd.js",
+            "/assets/123.abcdefabc.js",
+        ] {
+            assert_eq!(policy(name), Policy::Revalidate);
+        }
         for path in [
             "/assets/locales/keys.0123456789abcdef.json.codex-gzip",
             "/assets/locales/zh-CN.keys.0123456789abcdef.abcd0123456789ab.json.codex-gzip",

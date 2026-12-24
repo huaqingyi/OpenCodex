@@ -173,7 +173,18 @@ impl Attachment {
         let cache = live.assets.clone();
         let mode = policy(path);
         cache.read(path.to_owned(), async move {
-            let r=live.cdp.eval(format!("(async()=>{{const r=await fetch({url},{{cache:'no-store'}});const b=new Uint8Array(await r.arrayBuffer());let s='';for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode(...b.subarray(i,i+8192));return {{status:r.status,type:r.headers.get('content-type'),base64:btoa(s)}}}})()"),live.main).await?;
+            // 桌面支持原生 Base64 时避免在渲染线程展开数百万个数字。
+            let source = format!(r#"(async()=>{{
+                const r=await fetch({url},{{cache:'no-store'}});
+                const b=new Uint8Array(await r.arrayBuffer());
+                function fallback() {{
+                    let s='';
+                    for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode(...b.subarray(i,i+8192));
+                    return btoa(s);
+                }}
+                return {{status:r.status,type:r.headers.get('content-type'),base64:b.toBase64?.()??fallback()}};
+            }})()"#);
+            let r=live.cdp.eval(source,live.main).await?;
             let data=base64::engine::general_purpose::STANDARD.decode(r["base64"].as_str().ok_or(Error::message("gateway.resources.errors.dataMissing"))?).map_err(err)?;
             Ok(Asset::new(r["status"].as_u64().ok_or(Error::message("gateway.resources.errors.statusMissing"))? as u16,r["type"].as_str().unwrap_or("application/octet-stream").to_owned(),data.into(),mode))
         }).await
