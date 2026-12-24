@@ -26,13 +26,16 @@ async function environment(entry) {
     plugins:[enhancementPlugin],bundle:true,write:false,format:'iife',globalName:'entry'});
   const messages = [];
   const noop = ()=>{};
+  // 测试结束时按浏览器生命周期释放连接和计时器，避免仍在握手的替身调用恢复流程。
+  let unload;
+  const dispose = () => unload?.();
   const page = vm.createContext({
     innerHeight:800,URL,crypto,queueMicrotask,setTimeout,clearTimeout,requestAnimationFrame:noop,
     // 模拟桌面宽屏，供移动端设置初始化和订阅媒体查询变化。
     matchMedia:()=>({matches:false,addEventListener:noop,removeEventListener:noop}),
     location:new URL('http://localhost/'),sessionStorage:{getItem:()=>null,setItem:noop},
     Element:class {},DocumentFragment:class {},MutationObserver:class {observe(){} disconnect(){}},
-    addEventListener:noop,removeEventListener:noop,postMessage:m=>messages.push(structuredClone(m)),
+    addEventListener:(name,fn)=>{ if(name==='beforeunload')unload=fn },removeEventListener:noop,postMessage:m=>messages.push(structuredClone(m)),
     document:{addEventListener:noop,removeEventListener:noop,querySelectorAll:()=>[],
       // 网页入口会在侧栏初始化前向 head 添加标签页图标。
       head:{append:noop},
@@ -40,14 +43,15 @@ async function environment(entry) {
     __ocSettings:{enhancements:{recentProjects:true}}
   });
   page.window=page;
-  return {page,messages,start:()=>vm.runInContext(outputFiles[0].text,page)};
+  return {page,messages,dispose,start:()=>vm.runInContext(outputFiles[0].text,page)};
 }
 
-test('网页启动复用本机同步 IPC 快照，读取一次并按会话活动排序',async()=>{
-  const {page,messages,start}=await environment('../src/browser/main.mjs');
+test('网页启动复用本机同步 IPC 快照，读取一次并按会话活动排序',async t=>{
+  const {page,messages,dispose,start}=await environment('../src/browser/main.mjs');
+  t.after(dispose);
   const requests=[];
   let socket;
-  page.WebSocket=class {constructor(){socket=this} send(){}};
+  page.WebSocket=class {constructor(){socket=this} send(){} close(){}};
   page.XMLHttpRequest=class {
     open(method,url,async){assert.equal(async,false)}
     setRequestHeader(){}

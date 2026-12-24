@@ -65,6 +65,16 @@ export function createSession(id, next, recovery) {
     }
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const current = socket = new WebSocket(`${protocol}//${location.host}/oc/events?${query}`);
+    // 移动网络切换时握手也可能一直停在 CONNECTING。主动移交恢复流程，
+    // 不等待浏览器发出延迟到达的 close 事件。
+    function expireHandshake() {
+      if (socket !== current || online || closed) return;
+      loseSocket(current, 4000);
+      current.close(4000);
+    }
+    if (recovery) {
+      connectTimer = setTimeout(expireHandshake, 12000);
+    }
     // 队列只属于本次连接。即使压缩尚未完成，重连也能从原始队列按序补发
     let gzip = false;
     let receiving = Promise.resolve();
@@ -99,7 +109,8 @@ export function createSession(id, next, recovery) {
       if (socket !== current || closed) return;
       if (recovery) {
         // TCP 握手后还要等待网关确认网页会话。
-        connectTimer = setTimeout(() => current.close(), 10000);
+        clearTimeout(connectTimer);
+        connectTimer = setTimeout(expireHandshake, 10000);
         return;
       }
       online = true;
@@ -207,6 +218,8 @@ export function createSession(id, next, recovery) {
     close() {
       if (closed) return;
       closed = true;
+      if (connectTimer !== undefined) clearTimeout(connectTimer);
+      if (ackTimer !== undefined) clearTimeout(ackTimer);
       try {
         if (online) flush();
       } finally {

@@ -66,6 +66,14 @@ export function windowActions(getClient, emit) {
       const target = await api('download', options);
       return dialog('browser.files.downloadTitle', ({ element, button, finish }) => {
         const refresh = appendDownloadDetails(element, target);
+        // 复用已校验的下载票据，不把宿主文件路径写进地址栏。
+        if (/\.(?:html?|gif|webp|avif|png|jpe?g|mp4|m4v|mov|webm|mp3|m4a|wav|ogg|md|txt|json|csv|m?js|[jt]sx|ts|css|rs|py|log|ya?ml|toml|xml|svg)$/i.test(target.name)) {
+          const view = button('browser.files.view', () => {
+            window.open(target.href + '?view', '_blank', 'noopener,noreferrer');
+            finish(true);
+          });
+          view.className = 'secondary';
+        }
         button('browser.files.download', () => {
           // 在按钮点击中启动浏览器原生下载，临时链接不出现在弹窗界面。
           const link = document.createElement('a');

@@ -149,11 +149,15 @@ async fn dispatch(
         ));
     }
     if path == "/oc/brand.png" {
-        return Ok(response(
+        // 登录页和会话页共用站点图标，避免每次导航重复下载。
+        let mut icon = response(
             200,
             "image/png",
             include_bytes!("../../../launcher/brand.png").as_slice(),
-        ));
+        );
+        icon.headers_mut()
+            .insert("cache-control", "private, max-age=86400".parse().unwrap());
+        return Ok(icon);
     }
     if path == "/oc/login.js" {
         return Ok(response(
@@ -162,7 +166,9 @@ async fn dispatch(
             include_str!("../../../gateway/pages/login.js"),
         ));
     }
-    if method != "GET" && !origin(&headers) {
+    if !matches!(method.as_str(), "GET" | "HEAD")
+        && (!origin(&headers) || !g.valid_scheme(&headers))
+    {
         return Ok(error_response(
             403,
             locale.text("gateway.http.errors.originMismatch"),
@@ -173,10 +179,9 @@ async fn dispatch(
         let value: Value = serde_json::from_slice(&data).map_err(err)?;
         let password = value["password"].as_str().unwrap_or("").to_string();
         let auth = g.clone();
+        let client_address = g.client_address(&headers, address);
         let key = tokio::task::spawn_blocking(move || {
-            auth.auth
-                .blocking_lock()
-                .login(&password, address.ip().to_string())
+            auth.auth.blocking_lock().login(&password, client_address)
         })
         .await
         .map_err(err)?;
@@ -191,7 +196,7 @@ async fn dispatch(
                     "set-cookie",
                     format!(
                         "{}={key}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800{}",
-                        g.cookie_name(),
+                        g.cookie_name(&headers),
                         if secure { "; Secure" } else { "" }
                     )
                     .parse()
@@ -228,8 +233,12 @@ async fn dispatch(
             error_response(401, locale.text("gateway.auth.errors.sessionExpired"))
         });
     };
+    if path == "/oc/preview" && method == "POST" {
+        return super::preview::issue(&g, &session, request, locale).await;
+    }
     if path == "/oc/logout" && method == "POST" {
         g.auth.lock().await.revoke(&session.owner);
+        g.previews.lock().await.remove(&session.owner);
         for peer in g
             .connections
             .peers
@@ -244,8 +253,13 @@ async fn dispatch(
         r.headers_mut().insert(
             "set-cookie",
             format!(
-                "{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
-                g.cookie_name()
+                "{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{}",
+                g.cookie_name(&headers),
+                if g.remote_host(&headers) {
+                    "; Secure"
+                } else {
+                    ""
+                }
             )
             .parse()
             .unwrap(),
@@ -326,7 +340,9 @@ async fn dispatch(
         return Ok(json_response(200, value));
     }
     if let Some(key) = path.strip_prefix("/oc/download/") {
-        return download(&g, &session, key, locale).await;
+        let inline = (q.contains_key("view") && matches!(method.as_str(), "GET" | "HEAD"))
+            .then_some((&headers, method == "HEAD"));
+        return download(&g, &session, key, inline, locale).await;
     }
     if path == "/oc/bootstrap.js" {
         return Ok(response(200, "text/javascript", g.bootstrap().await?));
@@ -360,8 +376,14 @@ async fn dispatch(
         if !entry {
             if r.status == 200 && (path.ends_with(".js") || path.ends_with(".mjs")) {
                 if let Some(source) = adapt_web_script(&r.bytes) {
-                    let asset = Asset::new(r.status, r.kind, source.into(), Policy::Revalidate);
-                    return Ok(asset_response(asset, Policy::Revalidate));
+                    // 包含规则版本和内容指纹的资源可长期缓存，规则变化会自动切换 URL。
+                    let cache = if path.starts_with("/oc/modules/") {
+                        policy(resource)
+                    } else {
+                        Policy::Revalidate
+                    };
+                    let asset = Asset::new(r.status, r.kind, source.into(), cache);
+                    return Ok(asset_response(asset, cache));
                 }
             }
             return Ok(asset_response(r, policy(resource)));
@@ -379,5 +401,9 @@ async fn dispatch(
             format!(r#"$0<base href="/">{initial_route}<script src="/oc/bootstrap.js"></script>"#);
         bytes = re.replace(&html, head.as_str()).as_bytes().to_vec();
     }
-    Ok(response(status, &kind, bytes))
+    let mut page = response(status, &kind, bytes);
+    // 跨来源的短效预览表单需要浏览器携带来源，路径和查询参数不进入 Referer。
+    page.headers_mut()
+        .insert("referrer-policy", "strict-origin".parse().unwrap());
+    Ok(page)
 }

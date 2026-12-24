@@ -286,3 +286,23 @@ test('重连后旧连接的解压错误不会使新连接降级', async t => {
   assert.equal(page.socket.url.searchParams.get('codec'), 'gzip1');
   assert.equal(page.socket.url.searchParams.get('resume'), '1');
 });
+
+test('升级请求卡住时主动断开，旧连接迟到的回调不能影响新握手', async t => {
+  const timers = new Set();
+  const page = await browser(t, {
+    setTimeout: fn => { timers.add(fn); return fn; },
+    clearTimeout: fn => timers.delete(fn)
+  });
+  const stale = page.socket;
+  stale.readyState = 0;
+  const expire = [...timers][0];
+  expire();
+  assert.deepEqual(page.disconnected, [4000]);
+  page.session.connect();
+  page.socket.handshake();
+  stale.onopen();
+  expire();
+  assert.equal(page.session.readyState, 1);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(page.disconnected, [4000]);
+});

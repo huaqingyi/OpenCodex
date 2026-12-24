@@ -1,4 +1,16 @@
 // 网关认证与本机账号登录分开，凭据仅提交到当前 OpenCodex 网关。
+// 网络丢失时让按钮和等待页恢复，避免一次未完成的请求阻塞后续轮询。
+async function timedFetch(url, options) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    const body = await response.text();
+    return { status: response.status, ok: response.ok, json: () => JSON.parse(body) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const form=document.getElementById('login');
 const language=document.documentElement.lang;
 if(form){
@@ -9,7 +21,7 @@ if(form){
     event.preventDefault();if(button.disabled)return;
     button.disabled=true;label.textContent=form.dataset.pendingLabel;form.setAttribute('aria-busy','true');errorBox.textContent='';password.removeAttribute('aria-invalid');
     try{
-      const response=await fetch('/oc/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:password.value})});
+      const response=await timedFetch('/oc/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:password.value})});
       const result=await response.json();if(!response.ok)throw Error(result.error||form.dataset.errorLabel);
       location.reload();
     }catch(error){errorBox.textContent=error.message;password.setAttribute('aria-invalid','true');password.focus();}
@@ -20,7 +32,7 @@ else{
   // 等待页保持简洁的连接状态；具体诊断在启动器日志查看。
   const poll=async()=>{
     try{
-      const response=await fetch('/oc/status',{cache:'no-store'});
+      const response=await timedFetch('/oc/status',{cache:'no-store'});
       if(response.status===401){location.reload();return;}
       const value=await response.json();
       // 等待期间也采用启动器更新后的语言。

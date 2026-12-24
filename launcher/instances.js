@@ -1,3 +1,4 @@
+import { remoteFields } from './remote.js';
 import qrcode from 'qrcode-generator';
 import { $, element, button, duration } from './dom.js';
 import { icon } from './icons.js';
@@ -16,6 +17,7 @@ const defaultDescription = instance =>
 export function createInstances({ act, render, notice }) {
   let editing = null,
     filter = 'all';
+  const remote = remoteFields();
   const cardCache = new Map();
   const phases = {
     stopped: 'launcher.status.disconnected',
@@ -253,6 +255,19 @@ export function createInstances({ act, render, notice }) {
     metrics.append(uptime);
     footer.append(address, metrics);
     card.append(main, footer);
+    // 外网地址单独列出，二维码只携带 HTTPS 首页。
+    if (instance.privateAccess?.domain) {
+      const remoteUrl = 'https://' + instance.privateAccess.domain + '/';
+      const bar = element('div', 'instance-footer');
+      const remoteAddress = element('div', 'instance-address');
+      const remoteQr = button('', () => showAddressQr(name, remoteUrl, true), 'qr', 'icon-button small');
+      remoteQr.title = t('launcher.remote.qr');
+      remoteQr.setAttribute('aria-label', remoteQr.title);
+      remoteAddress.append(element('span', 'remote-label', t('launcher.remote.external')),
+        element('code', '', remoteUrl), remoteQr);
+      bar.append(remoteAddress);
+      card.append(bar);
+    }
     // 同一实例操作期间锁定本卡片，其他实例仍可响应。
     if (action) for (const item of card.querySelectorAll('button')) item.disabled = true;
     return card;
@@ -389,6 +404,7 @@ export function createInstances({ act, render, notice }) {
       row.append(graphic, copy);
       paths.append(row);
     }
+    remote.load(instance);
     $('instance-dialog').showModal();
     $('instance-name').focus();
   }
@@ -401,6 +417,7 @@ export function createInstances({ act, render, notice }) {
       description: $('instance-description').value.trim(),
       password: $('instance-password').value
     };
+    payload.privateAccess = remote.read();
     payload.executable = $('instance-executable').value.trim();
     if ($('instance-port').value) payload.port = $('instance-port').valueAsNumber;
     if ($('instance-web-port').value) payload.webPort = $('instance-web-port').valueAsNumber;

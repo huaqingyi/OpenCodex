@@ -63,12 +63,20 @@ export function recovery(emit, connect) {
     notice('browser.connection.reconnecting');
     try {
       // 通过受认证保护的状态接口区分普通断线与会话失效。
-      const response = await fetch('/oc/status', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4000);
+      let response, status;
+      try {
+        response = await fetch('/oc/status', { cache: 'no-store', signal: controller.signal });
+        if (response.ok) status = await response.json();
+      } finally {
+        clearTimeout(timeout);
+      }
       if (closed || !reconnecting) return;
       if (response.status === 401) {
         authRequired = true;
         notice('browser.auth.sessionExpired', 'browser.auth.signInAgain', () => location.reload());
-      } else if (response.ok && (await response.json()).phase === 'attached' && !document.hidden && !closed) {
+      } else if (response.ok && status?.phase === 'attached' && !document.hidden && !closed) {
         connect();
       } else scheduleRetry();
     } catch {

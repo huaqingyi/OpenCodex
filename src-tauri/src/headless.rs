@@ -42,6 +42,14 @@ pub fn run() {
             instance.web_port,
         );
         let fixture = cfg!(debug_assertions) && args.iter().any(|a| a == "--fixture");
+        // 仅显式启用的独立窗口允许命令行模式代为启动，保留当前桌面进程。
+        #[cfg(target_os = "macos")]
+        if !fixture
+            && instance.remote_profile().is_some()
+            && crate::process::find(&instance).is_ok_and(|p| p.is_none())
+        {
+            crate::process::launch(&instance).unwrap_or_else(|e| panic!("{}", e.localized(locale)));
+        }
         let prices = Prices::new(
             store.root.clone(),
             store.config.settings["enhancements"]["tokenUsage"] == true,
@@ -66,8 +74,18 @@ pub fn run() {
         if let Some(password) = store.initial_password {
             println!("Initial access password: {password}");
         }
+        // 服务管理器默认发送 SIGTERM，和控制台退出一样释放隧道和所有预览。
+        #[cfg(unix)]
+        {
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c()=>{},
+                _ = term.recv()=>{}
+            }
+        }
+        #[cfg(not(unix))]
         if tokio::signal::ctrl_c().await.is_err() {
-            // 后台启动可能没有控制台；继续提供服务，由调用者管理进程生命周期。
             std::future::pending::<()>().await;
         }
         running.stop().await;

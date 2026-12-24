@@ -1,4 +1,5 @@
 import './compatibility.mjs';
+import { startupStatus } from './startup.mjs';
 import { syncSharedDrafts } from '../bridge/shared-drafts.mjs';
 import { t } from './i18n.mjs';
 import { webFeatures } from '../enhancements/web.mjs';
@@ -31,6 +32,7 @@ function installTabBranding() {
 }
 
 installTabBranding();
+const stopStartup = startupStatus();
 
 // 局域网 HTTP 不提供 randomUUID；使用安全随机字节补齐，供桥接与本机前端共用。
 if (typeof crypto.randomUUID !== 'function') {
@@ -116,6 +118,7 @@ globalThis.__ocRequire = (name) => {
   };
 };
 window.addEventListener('beforeunload', () => {
+  stopStartup();
   stopDraftSync();
   removeAuthMenu();
   window.removeEventListener('offline', transport.interrupt);

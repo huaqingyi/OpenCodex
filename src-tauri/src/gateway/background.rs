@@ -80,6 +80,7 @@ pub(super) async fn sweep(g: Arc<Gateway>, mut stop: watch::Receiver<bool>) {
                 }
                 g.connections.used.lock().await.retain(|_, at| *at > now());
                 g.tickets.lock().await.retain(|_, t| t.expires > now());
+                g.previews.lock().await.sweep();
                 g.sweep_connections().await;
             }
         }

@@ -112,6 +112,7 @@ pub(super) async fn download(
     g: &Gateway,
     session: &Session,
     key: &str,
+    inline: Option<(&axum::http::HeaderMap, bool)>,
     locale: Locale,
 ) -> Result<Response> {
     let item = g.tickets.lock().await.get(key).cloned();
@@ -121,6 +122,9 @@ pub(super) async fn download(
             locale.text("gateway.files.errors.downloadExpired"),
         ));
     };
+    if let Some((headers, head)) = inline {
+        return super::inline::read(&t.path, headers, head, locale).await;
+    }
     let data = tokio::fs::File::open(t.path).await.map_err(err)?;
     let mut r = response(
         200,

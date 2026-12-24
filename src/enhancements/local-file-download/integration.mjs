@@ -1,3 +1,4 @@
+import { fileReference } from './paths.mjs';
 import { captureSource } from './capture.mjs';
 import { fileMenu } from './menu.mjs';
 
@@ -56,6 +57,17 @@ export function localFileDownload(initial, { downloadFile }, menu = fileMenu()) 
     };
   }
 
+  // 在手机点按聊天中的文件时直接提供预览和下载，长按由原菜单处理。
+  const tap = event => {
+    if (!enabled || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+        !window.matchMedia?.('(any-pointer: coarse), (max-width: 720px)').matches) return;
+    const source = fileReference(event.target);
+    if (!source) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void downloadFile(source.file);
+  };
+  document.addEventListener('click', tap, true);
   const disconnect = captureSource(() => enabled, reset, source => {
     connectNativeMenu();
     pending = source;
@@ -88,6 +100,7 @@ export function localFileDownload(initial, { downloadFile }, menu = fileMenu()) 
       disposed = true;
       reset();
       menu.close();
+      document.removeEventListener('click', tap, true);
       disconnect();
       if (nativeMenu && window.showNativeContextMenu === nativeMenu.wrapped)
         window.showNativeContextMenu = nativeMenu.original;

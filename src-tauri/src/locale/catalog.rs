@@ -112,6 +112,22 @@ pub(super) fn lookup(id: &str) -> Option<[&'static str; 2]> {
             "增强开关无效",
             "Invalid enhancement setting",
         ],
+        "gateway.preview.denied" => [
+            "请从已登录的 OpenCodex 会话中重新打开预览。",
+            "Open this preview again from a signed-in OpenCodex session."
+        ],
+        "gateway.preview.unavailable" => [
+            "本机网页服务未响应。请确认开发服务已启动，然后刷新此页。",
+            "The local server did not respond. Start the development server and refresh this page."
+        ],
+        "config.errors.invalidTunnel" => [
+            "请检查 SSH 别名和域名。网页与预览需使用不同的主机名，省略协议、端口和路径",
+            "Check the SSH alias and use distinct web and preview hostnames without schemes, ports or paths",
+        ],
+        "config.errors.invalidPrivateAccess" => [
+            "请填写最多 8 组不重复的预览端口，范围为 1024 到 65535，避开网页和调试端口",
+            "Use up to 8 distinct preview mappings (1024–65535), excluding web and debug ports",
+        ],
         "config.errors.invalidInstanceFields" => [
             "实例名称、标识或端口重复/无效",
             "The instance name, ID, or port is invalid or duplicated",

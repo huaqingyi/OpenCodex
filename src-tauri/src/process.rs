@@ -15,7 +15,7 @@ pub struct Process {
     pub started: Option<[u32; 2]>,
     pub port: Option<u16>,
 }
-// 从主进程参数选择实例；日常实例不接受独立 profile。
+// 从主进程参数选择实例，远程窗口和原日常窗口分别识别。
 #[cfg(any(target_os = "macos", test))]
 pub fn parse(text: &str) -> Vec<Process> {
     let re = regex::Regex::new(
@@ -61,7 +61,14 @@ pub fn select<'a>(rows: &'a [Process], i: &Instance) -> Result<Option<&'a Proces
     #[cfg(not(windows))]
     return Ok(rows.iter().find(|p| {
         if i.kind == "daily" {
-            p.profile.is_none()
+            #[cfg(target_os = "macos")]
+            {
+                p.profile == i.remote_profile()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                p.profile.is_none()
+            }
         } else {
             p.profile.as_deref() == Some(&i.profile)
         }
@@ -235,6 +242,12 @@ fn spawn_instance(i: &Instance) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // 远程窗口只隔离 Electron 的本地状态，仍使用原来的 Codex 账号和会话。
+    #[cfg(target_os = "macos")]
+    if let Some(profile) = i.remote_profile() {
+        cmd.arg(format!("--user-data-dir={profile}"))
+            .arg("--start-minimized");
+    }
     if i.kind == "custom" {
         std::fs::create_dir_all(&i.profile)
             .inspect_err(|_| log::directory_failure(&i.profile))
@@ -502,6 +515,7 @@ mod tests {
             access_password: None,
             lan: false,
             lan_address: None,
+            private_access: Default::default(),
             executable: String::new(),
             profile: String::new(),
             home: String::new(),

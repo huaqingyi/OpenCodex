@@ -419,6 +419,7 @@ mod integration {
             access_password: None,
             lan: false,
             lan_address: None,
+            private_access: Default::default(),
             executable: String::new(),
             profile: "/tmp/fixture-profile".into(),
             home: "/tmp/fixture-home".into(),
@@ -444,4 +445,27 @@ mod integration {
         second.stop().await;
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
+}
+
+#[test]
+fn primary_runtime_preload_uses_the_same_url_as_imports() {
+    // 同时覆盖属性顺序和引号差异，不改图标、其他元数据或用户内容。
+    let html = r#"<script type="module" src="/assets/main.js"></script><meta content='/assets/async/42.123456abcd.js' name='codex-primary-runtime-preload'><link rel="modulepreload" href="/assets/async/42.123456abcd.js"><meta name="icon" content="/assets/site.png">"#;
+    let output = bootstrap::version_modules(html);
+    let prefix = output
+        .split("src=\"")
+        .nth(1)
+        .unwrap()
+        .split("/assets/")
+        .next()
+        .unwrap();
+    assert!(prefix.starts_with("/oc/modules/"));
+    assert_eq!(
+        output
+            .matches(&format!("{prefix}/assets/async/42.123456abcd.js"))
+            .count(),
+        2
+    );
+    assert!(output.contains("content=\"/assets/site.png\""));
+    assert_eq!(bootstrap::version_modules(&output), output);
 }

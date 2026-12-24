@@ -40,6 +40,11 @@ pub fn policy(uri: &str) -> Policy {
     let Some((stem, ext)) = file.rsplit_once('.') else {
         return Policy::Fresh;
     };
+    // 桌面端语言包带内容指纹，已经是压缩流。只缓存这一种固定格式，
+    // 让手机刷新时复用语言包，避免扩大普通 JSON 和文件下载的缓存范围。
+    if path.strip_prefix("/assets/locales/") == Some(file) && locale_bundle(file) {
+        return Policy::Immutable;
+    }
     if !matches!(
         ext,
         "js" | "mjs"
@@ -82,6 +87,15 @@ pub fn policy(uri: &str) -> Policy {
     } else {
         Policy::Revalidate
     }
+}
+
+fn locale_bundle(file: &str) -> bool {
+    static BUNDLE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"^(?:keys\.[0-9a-f]{16}|[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,2}\.keys\.[0-9a-f]{16}\.[0-9a-f]{16})\.json\.codex-gzip$",
+        ).unwrap()
+    });
+    BUNDLE.is_match(file)
 }
 
 #[derive(Clone)]
@@ -254,6 +268,20 @@ mod tests {
     #[test]
     fn classify_only_public_build_assets() {
         assert_eq!(policy(CHUNK), Policy::Immutable);
+        for path in [
+            "/assets/locales/keys.0123456789abcdef.json.codex-gzip",
+            "/assets/locales/zh-CN.keys.0123456789abcdef.abcd0123456789ab.json.codex-gzip",
+        ] {
+            assert_eq!(policy(path), Policy::Immutable);
+        }
+        for path in [
+            "/assets/locales/keys.json.codex-gzip",
+            "/assets/locales/zh-CN.keys.0123456789abcdef.json.codex-gzip",
+            "/assets/other/keys.0123456789abcdef.json.codex-gzip",
+            "/assets/locales/keys.0123456789abcdef.json",
+        ] {
+            assert_eq!(policy(path), Policy::Fresh);
+        }
         assert_eq!(policy("/assets/async/1fb245946cf5.css"), Policy::Immutable);
         for path in [
             "/assets/1fb245946cf5.css",

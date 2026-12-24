@@ -59,7 +59,7 @@ pub(super) async fn ws(
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let locale = g.locale().await;
-    if !origin(&headers) {
+    if !origin(&headers) || !g.valid_scheme(&headers) {
         return error_response(403, locale.text("gateway.http.errors.originMismatch"));
     }
     let Some(session) = g.session(&headers).await else {
@@ -106,13 +106,12 @@ pub(super) async fn ws(
             locale.text("gateway.sessions.errors.clientIdUnavailable"),
         );
     }
+    let client_address = g.client_address(&headers, address);
     // 单帧和完整消息共用上限，避免未分片的大消息被默认的 16 MiB 帧限制拒绝
     upgrade
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| {
-            connected(g, id, session, socket, address.ip().to_string(), resume)
-        })
+        .on_upgrade(move |socket| connected(g, id, session, socket, client_address, resume))
         .into_response()
 }
 async fn connected(

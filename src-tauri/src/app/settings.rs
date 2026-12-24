@@ -24,6 +24,7 @@ impl AppState {
             port("webPort")?,
             p["executable"].as_str().unwrap_or_default().into(),
             Some(password),
+            config::PrivateAccess::parse(p)?,
         )?;
 
         Ok(())

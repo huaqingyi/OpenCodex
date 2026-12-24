@@ -4,6 +4,9 @@ mod bootstrap;
 mod connections;
 mod files;
 mod http;
+mod inline;
+mod preview;
+mod tunnel;
 mod websocket;
 use crate::{
     attachment::Attachment,
@@ -26,6 +29,7 @@ pub struct Gateway {
     pub attachment: Attachment,
     auth: Mutex<Auth>,
     connections: Connections,
+    previews: Mutex<preview::Access>,
     tickets: Mutex<HashMap<String, Ticket>>,
     pub settings: RwLock<Value>,
     settings_updates: Mutex<()>,
@@ -45,6 +49,7 @@ pub struct Running {
 impl Running {
     pub async fn stop(self) {
         let _ = self.stop.send(true);
+        self.gateway.previews.lock().await.clear();
         self.gateway.close_all(4001, "Instance disconnected").await;
         for task in self.tasks {
             let _ = task.await;
@@ -90,6 +95,7 @@ impl Gateway {
                 instance.access_password.is_none(),
             )),
             connections: Connections::default(),
+            previews: Mutex::default(),
             tickets: Mutex::new(HashMap::new()),
             settings: RwLock::new(settings),
             settings_updates: Mutex::new(()),
@@ -101,6 +107,7 @@ impl Gateway {
             instance: instance.clone(),
             fixture,
         });
+        let previews = preview::bind(&g).await?;
         let (stop, rx) = watch::channel(false);
         let release_updates = crate::release::subscribe();
         let price_updates = g.prices.subscribe();
@@ -124,6 +131,12 @@ impl Gateway {
             .await;
         let attach = g.attachment.clone();
         let mut tasks = vec![server];
+        for server in previews {
+            tasks.push(preview::serve(server, rx.clone()));
+        }
+        if !fixture && !instance.private_access.ssh_host.is_empty() {
+            tasks.push(tokio::spawn(tunnel::run(instance.clone(), rx.clone())));
+        }
         if !fixture {
             tasks.push(tokio::spawn(attach.run(
                 instance,
@@ -182,6 +195,9 @@ impl Gateway {
         }
     }
     pub async fn update_settings(&self, settings: Value) {
+        if settings["enhancements"]["privatePreview"] != true {
+            self.previews.lock().await.clear();
+        }
         *self.settings.write().await = settings;
         self.publish_settings().await;
     }
@@ -200,6 +216,14 @@ impl Gateway {
     // 价格快照随增强设置分发，存储仍由 Token 模块管理。
     async fn enhancement_settings(&self) -> Value {
         let mut settings = self.settings.read().await.clone();
+        // 网页仅需知道能直接打开的本地端口，服务器信息留在启动器。
+        settings["previewPorts"] = json!(self
+            .instance
+            .private_access
+            .previews
+            .iter()
+            .map(|p| p.target)
+            .collect::<Vec<_>>());
         let opened = self.opened_release.lock().await;
         let pending = crate::release::available().filter(|v| opened.as_ref() != Some(v));
         settings["pendingRelease"] = json!(pending);

@@ -129,6 +129,7 @@ impl Gateway {
             .map(|p| p.owner.clone())
             .ok_or(Error::message("gateway.sessions.errors.closed"))?;
         self.auth.lock().await.revoke(&owner);
+        self.previews.lock().await.remove(&owner);
         for peer in self
             .connections
             .peers
@@ -181,8 +182,43 @@ impl Gateway {
         }
     }
     // Cookie 不按端口隔离，因此必须使用每个实例独有的名称。
-    pub(super) fn cookie_name(&self) -> String {
-        format!("oc_session_{}", self.instance.id)
+    // 只信任由受管理的回环入口覆写的单个客户端地址。局域网模式仍取 TCP 来源。
+    pub(super) fn remote_host(&self, headers: &HeaderMap) -> bool {
+        let domain = &self.instance.private_access.domain;
+        !domain.is_empty()
+            && headers.get("host").and_then(|v| v.to_str().ok()) == Some(domain.as_str())
+    }
+    pub(super) fn valid_scheme(&self, headers: &HeaderMap) -> bool {
+        !self.remote_host(headers)
+            || headers
+                .get("origin")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("https://"))
+    }
+    pub(super) fn client_address(
+        &self,
+        headers: &HeaderMap,
+        address: std::net::SocketAddr,
+    ) -> String {
+        if !self.instance.lan && self.remote_host(headers) && address.ip().is_loopback() {
+            if let Some(ip) = headers
+                .get("x-oc-client-ip")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+            {
+                return ip.to_string();
+            }
+        }
+        address.ip().to_string()
+    }
+    pub(super) fn cookie_name(&self, headers: &HeaderMap) -> String {
+        // __Host- 限定 HTTPS 主机，其他子域无法写入同名的上级域 Cookie。
+        let prefix = if self.remote_host(headers) {
+            "__Host-"
+        } else {
+            ""
+        };
+        format!("{prefix}oc_session_{}", self.instance.id)
     }
     pub(super) async fn session(&self, headers: &HeaderMap) -> Option<Session> {
         self.auth.lock().await.get(
@@ -190,7 +226,7 @@ impl Gateway {
                 .get("cookie")
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or(""),
-            &self.cookie_name(),
+            &self.cookie_name(headers),
         )
     }
     pub(super) async fn claim(&self, id: &str, session: &Session) -> Result<()> {

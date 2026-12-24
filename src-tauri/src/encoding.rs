@@ -28,8 +28,19 @@ pub(crate) fn gzip_if_smaller(data: &[u8]) -> Option<Bytes> {
     Some(bytes.into())
 }
 
-fn compress(data: &Bytes) -> Compressed {
-    let bytes = gzip_if_smaller(data)?;
+// 大型、带指纹的客户端脚本可复用压缩结果。动态响应与实时消息仍用快速 gzip。
+fn compress(data: &Bytes, coding: &str) -> Compressed {
+    let bytes = if coding == "br" {
+        let mut encoder = brotli::CompressorWriter::new(Vec::new(), 65536, 4, 22);
+        encoder.write_all(data).ok()?;
+        let output = encoder.into_inner();
+        if output.len() >= data.len() {
+            return None;
+        }
+        Bytes::from(output)
+    } else {
+        gzip_if_smaller(data)?
+    };
     let digest = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(&bytes));
     Some((bytes, format!("\"{digest}\"")))
 }
@@ -54,8 +65,8 @@ fn cached_slot(tag: &str, len: usize) -> Slot {
     slot
 }
 
-fn accepts_gzip(headers: &HeaderMap) -> bool {
-    let (mut gzip, mut wildcard, mut identity) = (None, None, None);
+fn select_coding(headers: &HeaderMap, large_asset: bool) -> Option<&'static str> {
+    let (mut br, mut gzip, mut wildcard, mut identity) = (None, None, None, None);
     for item in headers
         .get_all("accept-encoding")
         .iter()
@@ -76,7 +87,9 @@ fn accepts_gzip(headers: &HeaderMap) -> bool {
                 })
             })
             .unwrap_or(1.0);
-        if name.eq_ignore_ascii_case("gzip") {
+        if name.eq_ignore_ascii_case("br") {
+            br = Some(weight);
+        } else if name.eq_ignore_ascii_case("gzip") {
             gzip = Some(weight);
         } else if name == "*" {
             wildcard = Some(weight);
@@ -84,8 +97,14 @@ fn accepts_gzip(headers: &HeaderMap) -> bool {
             identity = Some(weight);
         }
     }
-    let q = gzip.or(wildcard).unwrap_or(0.0);
-    q > 0.0 && q >= identity.unwrap_or(0.0)
+    let gzip = gzip.or(wildcard).unwrap_or(0.0);
+    let identity = identity.unwrap_or(0.0);
+    // 只给明确声明 br 的客户端发 Brotli，拒绝或不支持时走原来的协商流程。
+    if large_asset && br.is_some_and(|q| q > 0.0 && q >= gzip && q >= identity) {
+        Some("br")
+    } else {
+        (gzip > 0.0 && gzip >= identity).then_some("gzip")
+    }
 }
 
 pub async fn negotiate(mut res: Response, headers: &HeaderMap, precompressed: bool) -> Response {
@@ -115,7 +134,9 @@ pub async fn negotiate(mut res: Response, headers: &HeaderMap, precompressed: bo
     {
         res.headers_mut()
             .append("vary", "Accept-Encoding".parse().unwrap());
-        if accepts_gzip(headers) {
+        let large_asset = res.headers().contains_key("etag")
+            && len.is_some_and(|n| (131072..=16777216).contains(&n));
+        if let Some(coding) = select_coding(headers, large_asset) {
             let tag = res
                 .headers()
                 .get("etag")
@@ -129,14 +150,17 @@ pub async fn negotiate(mut res: Response, headers: &HeaderMap, precompressed: bo
                     .body(Body::empty())
                     .unwrap();
             };
-            let slot = tag.as_deref().map(|tag| cached_slot(tag, bytes.len()));
+            // 同一个 ETag 对应多种编码，缓存也要按编码隔离。
+            let slot = tag
+                .as_deref()
+                .map(|tag| cached_slot(&format!("{coding}:{tag}"), bytes.len()));
             let encoded = if let Some(ready) = slot.as_ref().and_then(|slot| slot.get()) {
                 ready.clone()
             } else {
                 let source = bytes.clone();
                 tokio::task::spawn_blocking(move || match slot {
-                    Some(slot) => slot.get_or_init(|| compress(&source)).clone(),
-                    None => compress(&source),
+                    Some(slot) => slot.get_or_init(|| compress(&source, coding)).clone(),
+                    None => compress(&source, coding),
                 })
                 .await
                 .ok()
@@ -144,7 +168,7 @@ pub async fn negotiate(mut res: Response, headers: &HeaderMap, precompressed: bo
             };
             if let Some((compressed, digest)) = encoded {
                 res.headers_mut()
-                    .insert("content-encoding", "gzip".parse().unwrap());
+                    .insert("content-encoding", coding.parse().unwrap());
                 if res.headers().contains_key("etag") {
                     res.headers_mut().insert("etag", digest.parse().unwrap());
                 }
@@ -183,6 +207,50 @@ mod tests {
             .header("etag", "\"v1\"")
             .body(Body::from("example();".repeat(800)))
             .unwrap()
+    }
+    #[tokio::test]
+    async fn static_asset_variants_round_trip_and_cache_independently() {
+        let source = "function run() { return 1; }".repeat(12000);
+        let large = || {
+            Response::builder()
+                .header("content-type", "text/javascript")
+                .header("etag", "\"big-test\"")
+                .body(Body::from(source.clone()))
+                .unwrap()
+        };
+        let mut h = HeaderMap::new();
+        h.insert("accept-encoding", "gzip, br".parse().unwrap());
+        let r = negotiate(large(), &h, false).await;
+        assert_eq!(r.headers()["content-encoding"], "br");
+        h.insert("if-none-match", r.headers()["etag"].clone());
+        let data = to_bytes(r.into_body(), source.len()).await.unwrap();
+        let mut decoded = String::new();
+        brotli::Decompressor::new(&data[..], 8192)
+            .read_to_string(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, source);
+        assert_eq!(negotiate(large(), &h, false).await.status(), 304);
+        for enc in ["gzip", "br;q=0, gzip", "gzip;q=1.0, BR;q=0.5"] {
+            h.insert("accept-encoding", enc.parse().unwrap());
+            let r = negotiate(large(), &h, false).await;
+            assert_eq!(r.status(), 200);
+            assert_eq!(r.headers()["content-encoding"], "gzip");
+            assert_ne!(r.headers()["etag"], h["if-none-match"]);
+            let data = to_bytes(r.into_body(), source.len()).await.unwrap();
+            let mut decoded = String::new();
+            flate2::read::GzDecoder::new(&data[..])
+                .read_to_string(&mut decoded)
+                .unwrap();
+            assert_eq!(decoded, source);
+        }
+        h.insert(
+            "accept-encoding",
+            "identity, br;q=0.3, gzip;q=0".parse().unwrap(),
+        );
+        assert!(!negotiate(large(), &h, false)
+            .await
+            .headers()
+            .contains_key("content-encoding"));
     }
     #[tokio::test]
     async fn gzip_validators_follow_selected_representation() {

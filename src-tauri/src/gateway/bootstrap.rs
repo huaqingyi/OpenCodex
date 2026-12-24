@@ -19,12 +19,30 @@ static MODULE_PREFIX: LazyLock<String> = LazyLock::new(|| {
 });
 
 pub(super) fn version_modules(html: &str) -> String {
-    static SCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#"(?i)(<script\b[^>]*?\s+src\s*=\s*["'])/assets/"#).unwrap()
+    // 宿主读取 meta 后动态创建 modulepreload。预加载与实际导入必须共用一个 URL，
+    // 否则移动端会在同一次启动中把最大的运行时模块下载两次。
+    static TAG: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r#"(?i)<(?:script|meta|link)\b[^>]*>"#).unwrap());
+    static PRELOAD: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)\s(?:name\s*=\s*["']codex-primary-runtime-preload["']|rel\s*=\s*["']modulepreload["'])"#).unwrap()
     });
-    SCRIPT
-        .replace_all(html, format!("${{1}}{}/assets/", *MODULE_PREFIX))
-        .into_owned()
+    static URL: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)(\s(?:src|href|content)\s*=\s*["'])/assets/"#).unwrap()
+    });
+    let prefix = format!("${{1}}{}/assets/", *MODULE_PREFIX);
+    TAG.replace_all(html, |caps: &regex::Captures| {
+        let tag = &caps[0];
+        if tag
+            .get(..7)
+            .is_some_and(|v| v.eq_ignore_ascii_case("<script"))
+            || PRELOAD.is_match(tag)
+        {
+            URL.replace(tag, prefix.as_str()).into_owned()
+        } else {
+            tag.to_owned()
+        }
+    })
+    .into_owned()
 }
 
 // 仅在资源读取阶段去掉当前版本前缀，保留原有的认证、路由和缓存策略。

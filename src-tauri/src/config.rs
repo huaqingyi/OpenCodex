@@ -15,6 +15,77 @@ static ENHANCEMENT_DEFAULTS: std::sync::LazyLock<std::collections::BTreeMap<Stri
     });
 
 pub const DEFAULT_INSTANCE_ID: &str = "default";
+// 内网穿透与预览均为实例级能力。旧配置默认关闭，客户端不能指定代理目的地。
+#[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct PrivateAccess {
+    // SSH 主机别名由本机用户维护，私钥和口令始终交给系统 OpenSSH 管理。
+    pub isolated_window: bool,
+    pub ssh_host: String,
+    pub domain: String,
+    pub previews: Vec<Preview>,
+}
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Preview {
+    pub target: u16,
+    pub listen: u16,
+    #[serde(default)]
+    pub domain: String,
+}
+// 外部域名只接受 ASCII 主机名，避免把协议、路径、端口或凭据注入链接。
+fn valid_domain(host: &str) -> bool {
+    host.len() <= 253
+        && host.contains('.')
+        && matches!(url::Host::parse(host), Ok(url::Host::Domain(ref name)) if name == host)
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        })
+}
+impl PrivateAccess {
+    pub fn validate(&self) -> Result<()> {
+        let ssh = &self.ssh_host;
+        if !(ssh.is_empty()
+            || (!self.domain.is_empty()
+                && ssh.len() <= 128
+                && !ssh.starts_with('-')
+                && ssh
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))))
+        {
+            return Err(Error::message("config.errors.invalidTunnel"));
+        }
+        let mut domains = std::collections::HashSet::new();
+        if !self.domain.is_empty() && !valid_domain(&self.domain) {
+            return Err(Error::message("config.errors.invalidTunnel"));
+        }
+        domains.insert(&self.domain);
+        for p in &self.previews {
+            if self.domain.is_empty() && p.domain.is_empty() {
+                continue;
+            }
+            if self.domain.is_empty() || !valid_domain(&p.domain) || !domains.insert(&p.domain) {
+                return Err(Error::message("config.errors.invalidTunnel"));
+            }
+        }
+        Ok(())
+    }
+    pub fn parse(payload: &Value) -> Result<Self> {
+        payload
+            .get("privateAccess")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map(Option::unwrap_or_default)
+            .map_err(|_| Error::message("config.errors.invalidPrivateAccess"))
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Instance {
@@ -28,6 +99,8 @@ pub struct Instance {
     #[serde(default)]
     pub web_port: u16,
     #[serde(default)]
+    pub private_access: PrivateAccess,
+    #[serde(default)]
     pub access_password: Option<String>,
     #[serde(default)]
     pub lan: bool,
@@ -38,6 +111,16 @@ pub struct Instance {
     pub home: String,
 }
 impl Instance {
+    // 为日常账号单独启动桌面窗口，沿用用户原有的会话目录。
+    #[cfg(target_os = "macos")]
+    pub fn remote_profile(&self) -> Option<String> {
+        if self.kind == "daily" && self.private_access.isolated_window {
+            let root =
+                std::env::home_dir()?.join("Library/Application Support/OpenCodex/RemoteProfile");
+            return Some(root.to_string_lossy().into_owned());
+        }
+        None
+    }
     // 模型目录与用量记录来自同一个实例的 Codex 工作目录。
     pub fn codex_home(&self) -> PathBuf {
         if self.kind == "custom" {
@@ -158,6 +241,7 @@ impl Store {
                         access_password: None,
                         lan: false,
                         lan_address: None,
+                        private_access: Default::default(),
                         executable: String::new(),
                         profile: String::new(),
                         home: String::new(),
@@ -297,7 +381,30 @@ impl Store {
             }
         }
         let mut ids = std::collections::HashSet::new();
+        // 先收集所有实例的目标端口，防止反代指向其它实例、调试接口或形成循环。
         let mut ports = std::collections::HashSet::new();
+        let mut targets = std::collections::HashSet::new();
+        for instance in &c.instances {
+            instance.private_access.validate()?;
+            let previews = &instance.private_access.previews;
+            let mut local = std::collections::HashSet::new();
+            if previews.len() > 8
+                || previews.iter().any(|p| {
+                    p.target < 1024
+                        || matches!(p.target, 9222 | 9229 | 9333 | 19334)
+                        || p.listen < 1024
+                        || !local.insert(p.target)
+                        || !ports.insert(p.listen)
+                })
+            {
+                return Err(Error::message("config.errors.invalidPrivateAccess"));
+            }
+            targets.extend(local);
+        }
+        if !ports.is_disjoint(&targets) {
+            return Err(Error::message("config.errors.invalidPrivateAccess"));
+        }
+        ports.extend(targets);
         for i in &c.instances {
             if !ids.insert(&i.id)
                 || !ports.insert(i.port)
@@ -353,14 +460,28 @@ impl Store {
         web_port: Option<u16>,
         executable: String,
         access_password: Option<String>,
+        private_access: PrivateAccess,
     ) -> Result<Instance> {
         let id = uuid::Uuid::new_v4().to_string();
         let mut used: std::collections::HashSet<u16> = self
             .config
             .instances
             .iter()
-            .flat_map(|i| [i.port, i.web_port])
+            .flat_map(|i| {
+                [i.port, i.web_port].into_iter().chain(
+                    i.private_access
+                        .previews
+                        .iter()
+                        .flat_map(|p| [p.target, p.listen]),
+                )
+            })
             .collect();
+        used.extend(
+            private_access
+                .previews
+                .iter()
+                .flat_map(|p| [p.target, p.listen]),
+        );
         // 先预留手填端口，再为留空的字段分配，避免同一实例的两个端口冲突。
         used.extend(web_port);
         let port = match port {
@@ -383,6 +504,7 @@ impl Store {
             access_password,
             lan: false,
             lan_address: None,
+            private_access,
             executable,
             profile: base.join("profile").to_string_lossy().into(),
             home: base.join("home").to_string_lossy().into(),
@@ -404,6 +526,9 @@ impl Store {
             .find(|i| i.id == id)
             .ok_or(Error::message("launcher.instances.errors.notFound"))?;
         let previous = i.clone();
+        if p.get("privateAccess").is_some() {
+            i.private_access = PrivateAccess::parse(p)?;
+        }
         if let Some(password) = p["password"].as_str().filter(|v| !v.is_empty()) {
             i.access_password = Some(instance_password_hash(password)?);
         }
@@ -428,6 +553,7 @@ impl Store {
             i.executable = executable.into();
         }
         let changed = i.access_password != previous.access_password
+            || i.private_access != previous.private_access
             || i.lan != previous.lan
             || i.web_port != previous.web_port
             || i.port != previous.port
@@ -534,7 +660,15 @@ mod tests {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let mut store = Store::load(root.clone()).unwrap();
         let a = store
-            .add("A".into(), String::new(), None, None, String::new(), None)
+            .add(
+                "A".into(),
+                String::new(),
+                None,
+                None,
+                String::new(),
+                None,
+                Default::default(),
+            )
             .unwrap();
         let mut old = serde_json::to_value(&store.config).unwrap();
         old["version"] = json!(2);
@@ -564,6 +698,33 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn rejects_ambiguous_remote_mappings() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut store = Store::load(root.clone()).unwrap();
+        let good = json!({"privateAccess":{"sshHost":"my-host","domain":"app.example.com",
+            "previews":[{"target":5173,"listen":29449,"domain":"preview.example.com"}]}});
+        store.config.instances[0].web_port = 29448;
+        assert!(store.edit(DEFAULT_INSTANCE_ID, &good).unwrap());
+        for (path, value) in [
+            ("/privateAccess/sshHost", json!("-other")),
+            ("/privateAccess/sshHost", json!("host name")),
+            ("/privateAccess/domain", json!("app.example.com/path")),
+            ("/privateAccess/domain", json!("preview.example.com")),
+            ("/privateAccess/previews/0/target", json!(19334)),
+            ("/privateAccess/previews/0/target", json!(29449)),
+            ("/privateAccess/previews/0/listen", json!(29448)),
+        ] {
+            let mut bad = good.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert!(store.edit(DEFAULT_INSTANCE_ID, &bad).is_err(), "{path}");
+        }
+        assert_eq!(
+            store.instance(DEFAULT_INSTANCE_ID).unwrap().private_access,
+            PrivateAccess::parse(&good).unwrap()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn instances_are_isolated() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let mut store = Store::load(root.clone()).unwrap();
@@ -575,6 +736,7 @@ mod tests {
                 None,
                 String::new(),
                 None,
+                Default::default(),
             )
             .unwrap();
         let b = store
@@ -585,6 +747,7 @@ mod tests {
                 None,
                 String::new(),
                 None,
+                Default::default(),
             )
             .unwrap();
         assert_ne!(a.home, b.home);
@@ -607,6 +770,7 @@ mod tests {
                 None,
                 String::new(),
                 None,
+                Default::default(),
             )
             .unwrap();
         assert!(!store.edit(&item.id, &json!({"name":"Renamed"})).unwrap());
