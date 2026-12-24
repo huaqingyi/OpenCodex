@@ -36,6 +36,16 @@ struct Model {
 pub struct PriceSnapshot {
     pub updated_at: u64,
     rates: Table,
+    #[serde(skip)]
+    version: std::sync::OnceLock<String>,
+}
+
+impl PriceSnapshot {
+    pub fn version(&self) -> &str {
+        // 内置费率升级时 updated_at 可能不变，按实际响应内容生成私有缓存地址。
+        self.version
+            .get_or_init(|| crate::assets::fingerprint(&serde_json::to_vec(self).unwrap()))
+    }
 }
 
 pub struct Prices {
@@ -75,6 +85,7 @@ impl Prices {
     fn load(file: &std::path::Path) -> Arc<PriceSnapshot> {
         let mut snapshot = PriceSnapshot {
             updated_at: 0,
+            version: Default::default(),
             rates: bundled_rates(),
         };
         if let Some(saved) = std::fs::read(file)
@@ -176,7 +187,11 @@ impl Prices {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        let snapshot = PriceSnapshot { updated_at, rates };
+        let snapshot = PriceSnapshot {
+            updated_at,
+            rates,
+            version: Default::default(),
+        };
         // 先保存成功快照，再通知桌面和网页清除金额缓存。
         let data = serde_json::to_vec(&snapshot).map_err(err)?;
         let pending = self.file.with_extension("tmp");

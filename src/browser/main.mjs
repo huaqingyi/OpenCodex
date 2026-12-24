@@ -1,5 +1,5 @@
 import './compatibility.mjs';
-import { startupStatus } from './startup.mjs';
+import { webSettings } from './web-settings.mjs';
 import { syncSharedDrafts } from '../bridge/shared-drafts.mjs';
 import { t } from './i18n.mjs';
 import { webFeatures } from '../enhancements/web.mjs';
@@ -32,7 +32,9 @@ function installTabBranding() {
 }
 
 installTabBranding();
-const stopStartup = startupStatus();
+// 独立首屏早于桌面桥接，旧版页面仍可直接启动。
+const startup = globalThis.__ocStartup;
+startup?.bridge();
 
 // 局域网 HTTP 不提供 randomUUID；使用安全随机字节补齐，供桥接与本机前端共用。
 if (typeof crypto.randomUUID !== 'function') {
@@ -64,6 +66,7 @@ const effects = enhancements(
 );
 const transport = createSession(id, next, {
   connected(rebuild) {
+    startup?.connected();
     session.connected(rebuild);
     appHost.connected(rebuild);
   }
@@ -85,7 +88,9 @@ const ports = createPorts({
   fault: (message) => session.fault(message)
 });
 const appHost = createAppHost({ transport, ports, session });
+const settings = webSettings(effects, startup?.ready);
 const messages = createMessages({
+  settings,
   appHost,
   effects,
   session,
@@ -117,8 +122,11 @@ globalThis.__ocRequire = (name) => {
     webUtils: { getPathForFile: () => '' }
   };
 };
-window.addEventListener('beforeunload', () => {
-  stopStartup();
+window.addEventListener('beforeunload', event => {
+  // 用户取消离开包含草稿的页面时，保留现有连接和输入。
+  if (event?.defaultPrevented) return;
+  startup?.dispose();
+  settings.dispose();
   stopDraftSync();
   removeAuthMenu();
   window.removeEventListener('offline', transport.interrupt);
@@ -129,3 +137,9 @@ window.addEventListener('beforeunload', () => {
   windows.dispose();
   transport.close();
 });
+
+// 网关下发的是动态包装函数。安装完 IPC 再同步运行，宿主模块始终排在最后。
+globalThis.__ocPreload?.();
+delete globalThis.__ocPreload;
+delete globalThis.__ocBootInfo;
+startup?.preloaded();

@@ -95,3 +95,66 @@ test('从浏览器附带的上下文和问答表单中只提取用户可读文�
   assert.equal(visibleMessage(agent('::browser-complete{title="Done"}')), undefined);
   assert.equal(visibleMessage(user('## My request:\nexample')).text, '## My request:\nexample');
 });
+
+test('首屏预览只取最近三条可见文字，限制长度且不修改完整历史', async () => {
+  const calls = [];
+  const long = '内容'.repeat(900);
+  const read = createReader(() => ({sendRequest(method, params) {
+    calls.push([method,params]);
+    if (method === 'thread/list') return {data:[thread]};
+    return {data:[agent(long),command,user('second'),agent('first'),user('older')]};
+  }}));
+  await read({quick:true});
+  assert.equal(calls[0][1].limit, 5);
+  const preview = await read({threadId,quick:true});
+  assert.equal(calls[1][1].currentAccountOnly, true);
+  assert.deepEqual(preview.messages.map(m => m.text), ['first','second',long.slice(0,800)+'…']);
+  assert.equal(preview.messages.at(-1).shortened, true);
+  assert.equal((await read({threadId})).messages.at(-1).text, long);
+});
+
+test('启动页携带连续整页，包含工具页时游标仍从上一批的边界继续', async () => {
+  const seen = [];
+  const read = createReader(() => ({sendRequest(method, params) {
+    if (method === 'thread/list') return {data:[thread]};
+    seen.push(params.cursor);
+    if (params.cursor === null) return { data:[agent('3'), user('2')], nextCursor:'page2' };
+    if (params.cursor === 'page2') return { data:[command], nextCursor:'page3' };
+    if (params.cursor === 'page3') return { data:[agent('1')], nextCursor:'big' };
+    return { data:[user('更早'.repeat(7000))], nextCursor:null };
+  }}));
+  const page = await read({threadId, quick:true, startup:true});
+  assert.equal(page.completePage, true);
+  assert.equal(page.next, 'big');
+  assert.deepEqual(page.messages.map(m => m.text), ['1','2','3']);
+  const older = await read({threadId, cursor:page.next});
+  assert.equal(older.messages[0].text.length, 14000);
+  assert.deepEqual(seen, [null,'page2','page3','big','big']);
+});
+
+test('首批超过字节上限时只返回摘要，不使用可能跳过消息的整页游标', async () => {
+  const read = createReader(() => ({sendRequest: method => method === 'thread/list'
+    ? {data:[thread]} : {data:[command, agent('🚂'.repeat(9000)), user('2'),agent('1'),user('0')], nextCursor:'old'}}));
+  const page = await read({threadId, quick:true, startup:true});
+  assert.equal(page.completePage, undefined);
+  assert.equal(page.next, null);
+  assert.equal(page.messages.length, 3);
+  assert.equal(page.messages.at(-1).shortened,true);
+  assert.equal(page.messages.at(-1).text.length,801);
+  assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 16384);
+});
+
+test('额外预读失败时仍能用第一批消息继续向前翻页', async () => {
+  const read = createReader(() => ({sendRequest(method, params) {
+    if (method === 'thread/list') return {data:[thread]};
+    if (params.cursor) throw Error('timeout');
+    return { data:[agent('完整内容'.repeat(400))], nextCursor:'more' };
+  }}));
+  const page = await read({threadId, quick:true, startup:true});
+  assert.equal(page.completePage,true);
+  assert.equal(page.messages[0].text.length,1600);
+  assert.equal(page.next,'more');
+  const quick = await read({threadId,quick:true});
+  assert.equal(quick.messages[0].shortened,true);
+  assert.equal(quick.next,null);
+});

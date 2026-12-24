@@ -1,5 +1,5 @@
 //! HTTP 参数、认证与资源响应；路由判断顺序保持不变。
-use super::bootstrap::{adapt_web_script, module_resource, version_modules};
+use super::bootstrap::{adapt_web_script, application_html, module_resource, BROWSER, STARTUP};
 use super::files::{download, file_action};
 use super::Gateway;
 use crate::{
@@ -116,11 +116,19 @@ pub(super) async fn handle(
     let path = request.uri().path();
     let precompressed =
         path.ends_with(".codex-gzip") || path.ends_with(".gz") || path.ends_with(".br");
+    // 仅允许已识别的桌面静态 JS/CSS 使用离线缓存。动态引导和用户文件不查磁盘。
+    let offline = (request.method() == "GET"
+        && (path.ends_with(".js") || path.ends_with(".css"))
+        && policy(module_resource(path)) == Policy::Immutable)
+        .then(|| crate::encoding::StaticCache(g.root.join("static-br-v1")));
     let locale = g.locale().await;
-    let result = match dispatch(g, address, request, locale).await {
+    let mut result = match dispatch(g, address, request, locale).await {
         Ok(r) => r,
         Err(error) => error_response(502, &error.localized(locale)),
     };
+    if let Some(cache) = offline.filter(|_| result.headers().contains_key("etag")) {
+        result.extensions_mut().insert(cache);
+    }
     crate::encoding::negotiate(result, &headers, precompressed).await
 }
 async fn dispatch(
@@ -159,7 +167,7 @@ async fn dispatch(
         let mut icon = response(
             200,
             "image/png",
-            include_bytes!("../../../launcher/brand.png").as_slice(),
+            include_bytes!("../../../gateway/pages/brand.png").as_slice(),
         );
         icon.headers_mut()
             .insert("cache-control", "private, max-age=86400".parse().unwrap());
@@ -305,6 +313,21 @@ async fn dispatch(
         );
         return Ok(frame);
     }
+    if let Some(version) = path.strip_prefix("/oc/prices/") {
+        if method == "GET" && g.settings.read().await["enhancements"]["tokenUsage"] == true {
+            if let Some(snapshot) = g.prices.snapshot().filter(|p| p.version() == version) {
+                // 只有指纹与当前快照相同才允许缓存，普通 JSON 仍保持 no-store。
+                let asset = Asset {
+                    status: 200,
+                    kind: "application/json".into(),
+                    bytes: serde_json::to_vec(&*snapshot).map_err(err)?.into(),
+                    tag: Some(format!("\"{version}\"")),
+                };
+                return Ok(asset_response(asset, Policy::Immutable));
+            }
+        }
+        return Ok(json_response(404, json!({"unavailable":true})));
+    }
     if path == "/oc/settings" {
         return Ok(json_response(200, g.settings.read().await.clone()));
     }
@@ -362,6 +385,21 @@ async fn dispatch(
             .then_some((&headers, method == "HEAD"));
         return download(&g, &session, key, inline, locale).await;
     }
+    if method == "GET" {
+        for script in [&*STARTUP, &*BROWSER] {
+            if path == script.path {
+                return Ok(asset_response(
+                    Asset::new(
+                        200,
+                        "text/javascript; charset=utf-8".into(),
+                        script.source.into(),
+                        Policy::Immutable,
+                    ),
+                    Policy::Immutable,
+                ));
+            }
+        }
+    }
     if path == "/oc/bootstrap.js" {
         return Ok(response(200, "text/javascript", g.bootstrap().await?));
     }
@@ -380,6 +418,12 @@ async fn dispatch(
         ));
     }
     let resource = module_resource(&resource);
+    // 登录、路径和功能开关检查全部在查询前完成。普通资源和文件直链不触发会话读取。
+    let history = entry
+        && !g.fixture
+        && !q.contains_key("oc_path")
+        && g.settings.read().await["enhancements"]["historyReader"] == true;
+    let mut preview = None;
     let (status, kind, mut bytes) = if g.fixture {
         (
             200,
@@ -387,10 +431,18 @@ async fn dispatch(
             include_bytes!("../../../test/fixtures/browser.html").to_vec(),
         )
     } else {
-        let r = g
-            .attachment
-            .resource(if entry { "/index.html" } else { resource })
-            .await?;
+        let r = if history {
+            let (document, data) = tokio::join!(
+                g.attachment.resource("/index.html"),
+                super::history::initial(&g, conversation),
+            );
+            preview = data;
+            document?
+        } else {
+            g.attachment
+                .resource(if entry { "/index.html" } else { resource })
+                .await?
+        };
         if !entry {
             if r.status == 200 && (path.ends_with(".js") || path.ends_with(".mjs")) {
                 if let Some(source) = adapt_web_script(&r.bytes) {
@@ -409,15 +461,14 @@ async fn dispatch(
         (r.status, r.kind, r.bytes.to_vec())
     };
     if entry {
-        let html = version_modules(&String::from_utf8(bytes).map_err(err)?);
-        let re = regex::Regex::new(r"(?i)<head(?:\s[^>]*)?>").unwrap();
-        // 客户端在启动时读取首个 initial-route，先于引导脚本提供内部会话路径。
-        let initial_route = conversation
-            .map(|id| format!(r#"<meta name="initial-route" content="/local/{id}">"#))
-            .unwrap_or_default();
-        let head =
-            format!(r#"$0<base href="/">{initial_route}<script src="/oc/bootstrap.js"></script>"#);
-        bytes = re.replace(&html, head.as_str()).as_bytes().to_vec();
+        bytes = application_html(
+            &String::from_utf8(bytes).map_err(err)?,
+            conversation,
+            locale,
+            history,
+            preview.as_deref(),
+        )
+        .into_bytes();
     }
     let mut page = response(status, &kind, bytes);
     // 跨来源的短效预览表单需要浏览器携带来源，路径和查询参数不进入 Referer。

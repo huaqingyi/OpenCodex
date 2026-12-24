@@ -186,11 +186,8 @@ async fn connected(
         }
         return;
     };
-    g.deliver(
-        &id,
-        json!({"op":"settings","value":g.enhancement_settings().await}),
-    )
-    .await;
+    g.deliver(&id, json!({"op":"settings","value":g.web_settings().await}))
+        .await;
     g.deliver(&id, json!({"op":"routes","value":*g.routes.lock().await}))
         .await;
     // 端口控制帧与 send/postMessage 严格按到达顺序提交；只有 invoke 并发等待回调。

@@ -78,14 +78,127 @@ pub(super) fn adapt_web_script(source: &[u8]) -> Option<Vec<u8>> {
     current
 }
 
+// 静态引导脚本按内容寻址，动态设置、宿主元数据和会话始终走 no-store。
+pub(super) struct Script {
+    pub path: String,
+    pub source: &'static str,
+}
+impl Script {
+    fn new(name: &str, source: &'static str) -> Self {
+        let hash = crate::assets::fingerprint(source.as_bytes());
+        Self {
+            path: format!("/oc/{name}.{hash}.js"),
+            source,
+        }
+    }
+}
+pub(super) static BROWSER: LazyLock<Script> =
+    LazyLock::new(|| Script::new("browser", include_str!("../../../dist/browser.js")));
+pub(super) static STARTUP: LazyLock<Script> =
+    LazyLock::new(|| Script::new("start", include_str!("../../../dist/startup.js")));
+
+// 对带有最近会话的首页，仅当所有桌面脚本都是已知的同源模块时才允许延后启动。
+// 其他入口、带自定义属性的脚本和旧版宿主都保留原生解析顺序。
+fn defer_home_modules(html: &str) -> Option<String> {
+    static MODULES: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?P<modules>(?:<script type="module" src="/oc/modules/[a-f0-9]{16}/assets/[0-9]+\.[a-f0-9]{10}\.js"></script>\s*)+)</body>"#,
+        )
+        .unwrap()
+    });
+    let modules = MODULES.captures(html)?.name("modules")?;
+    let prefix = &html[..modules.start()];
+    if prefix.to_ascii_lowercase().contains("<script") || prefix.contains("rel=\"modulepreload\"") {
+        return None;
+    }
+    Some(format!(
+        r#"{prefix}<template data-oc-home-modules>{}</template>{}"#,
+        modules.as_str(),
+        &html[modules.end()..]
+    ))
+}
+
+pub(super) fn application_html(
+    html: &str,
+    conversation: Option<&str>,
+    locale: crate::locale::Locale,
+    history: bool,
+    preview: Option<&str>,
+) -> String {
+    static HEAD: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)<head(?:\s[^>]*)?>").unwrap());
+    static BODY: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)<body(?:\s[^>]*)?>").unwrap());
+    let html = version_modules(html);
+    let initial = conversation
+        .map(|id| format!(r#"<meta name="initial-route" content="/local/{id}">"#))
+        .unwrap_or_default();
+    let runtime = format!(
+        r#"<script src="/oc/bootstrap.js"></script><script src="{}"></script>"#,
+        BROWSER.path
+    );
+    // 没有桌面启动占位的旧页面及测试夹具保留原先的脚本顺序。
+    if !html.contains("codex-primary-runtime-preload") || !BODY.is_match(&html) {
+        return HEAD
+            .replace(&html, format!(r#"$0<base href="/">{initial}{runtime}"#))
+            .into_owned();
+    }
+    let hints = format!(
+        r#"$0<base href="/">{initial}<link rel="preload" as="script" href="{}" fetchpriority="high"><link rel="preload" as="script" href="/oc/bootstrap.js"><link rel="preload" as="script" href="{}">"#,
+        STARTUP.path, BROWSER.path
+    );
+    let deferred = (history && conversation.is_none() && preview.is_some())
+        .then(|| defer_home_modules(&html))
+        .flatten();
+    let hints = if deferred.is_some() {
+        format!(r#"{hints}<meta name="oc-home-modules">"#)
+    } else {
+        hints
+    };
+    let html = HEAD.replace(deferred.as_deref().unwrap_or(&html), hints.as_str());
+    // 首屏独立于 React 根节点，切换桌面占位时仍可查看只读内容与重试。
+    let (loading, retry, read) = match locale {
+        crate::locale::Locale::Chinese => ("正在打开 Codex", "重新加载", "只读历史"),
+        crate::locale::Locale::English => ("Opening Codex", "Reload", "Read history"),
+    };
+    let url = conversation
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .map(|id| format!("/oc/history#thread={id}"))
+        .unwrap_or_else(|| "/oc/history".into());
+    let panel = include_str!("../../../gateway/pages/startup.html")
+        .replace("{{LANG}}", locale.tag())
+        .replace("{{LOADING}}", loading)
+        .replace("{{READ}}", read)
+        .replace("{{RETRY}}", retry)
+        .replace("{{URL}}", &url)
+        .replace("{{HIDDEN}}", if history { "" } else { "hidden" })
+        // 会话内容必须最后替换，避免正文中的模板标记被误处理。
+        .replace(
+            "{{PREVIEW}}",
+            if history {
+                preview.unwrap_or_default()
+            } else {
+                ""
+            },
+        );
+    BODY.replace(&html, |m: &regex::Captures| {
+        format!(
+            r#"{}{panel}<script src="{}"></script>{runtime}"#,
+            &m[0], STARTUP.path
+        )
+    })
+    .into_owned()
+}
+
 impl Gateway {
     pub(super) async fn bootstrap(&self) -> Result<String> {
-        let (metadata, wrappers) = if self.fixture {
+        let (metadata, wrappers, initial) = if self.fixture {
             (
                 json!({"platform":"fixture"}),
                 vec![
                     json!({"source":"function(require,module,exports,process){const e=require('electron');e.contextBridge.exposeInMainWorld('fixture',e.ipcRenderer)}","names":["require","module","exports","process"]}),
                 ],
+                None,
             )
         } else {
             let live = self
@@ -95,13 +208,33 @@ impl Gateway {
                 .await
                 .clone()
                 .ok_or(Error::message("attachment.errors.hostDisconnected"))?;
-            (live.metadata.clone(), live.wrappers.clone())
+            // 仅对声明该同步调用的宿主生效。迁移期间失败时沿用原始同步 IPC。
+            let supported = live.wrappers.iter().any(|w| {
+                w["source"].as_str().is_some_and(|s| {
+                    s.contains("codex_desktop:get-preload-bootstrap-info")
+                        && s.contains("desktopSwitch")
+                })
+            });
+            let initial = if supported {
+                tokio::time::timeout(
+                    std::time::Duration::from_millis(350),
+                    live.cdp.eval(
+                        "globalThis.__ocRenderer?.bootstrap?.()".into(),
+                        live.isolated,
+                    ),
+                )
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .filter(|v| v["table"].is_array())
+            } else {
+                None
+            };
+            (live.metadata.clone(), live.wrappers.clone(), initial)
         };
         let mut text = format!(
-            "globalThis.__ocSettings={};globalThis.__ocProcess={};\n{}\n",
-            self.enhancement_settings().await,
-            metadata,
-            include_str!("../../../dist/browser.js")
+            "globalThis.__ocSettings={};globalThis.__ocProcess={};globalThis.__ocBootInfo={};\nglobalThis.__ocPreload=()=>{{\n",
+            self.web_settings().await, metadata, json!(initial)
         );
         for wrapper in wrappers {
             let args = wrapper["names"]
@@ -113,6 +246,7 @@ impl Gateway {
                 .join(",");
             text.push_str(&format!("{{const module={{exports:{{}}}};const env={{module,exports:module.exports,require:globalThis.__ocRequire,process:globalThis.__ocProcess,global:globalThis,setImmediate:(f,...a)=>setTimeout(f,0,...a),clearImmediate:clearTimeout}};({}\n)({args});}}\n",wrapper["source"].as_str().unwrap()));
         }
+        text.push_str("};\n");
         Ok(text)
     }
 }

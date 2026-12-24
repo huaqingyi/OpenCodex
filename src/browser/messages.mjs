@@ -3,6 +3,7 @@ import { appHostChannel } from './app-host/connection.mjs';
 // 消息适配保留窗口拦截、增强转换和同步 IPC 的执行次序。
 export function createMessages({
   appHost,
+  settings,
   effects,
   session,
   windows,
@@ -44,6 +45,15 @@ export function createMessages({
       return appHost.connect(args);
     const frame = { op: 'ipc', method, channel, body: codec.pack(args) };
     if (sync) {
+      // 只消费一次与原调用完全匹配的启动快照。其他参数、频道和后续请求仍走原路径。
+      if (method === 'sendSync' && channel === 'codex_desktop:get-preload-bootstrap-info' &&
+          args.length === 1 && args[0] === false && globalThis.__ocBootInfo) {
+        const initial = globalThis.__ocBootInfo;
+        delete globalThis.__ocBootInfo;
+        const value = codec.unpack(initial);
+        effects.observe(value);
+        return value;
+      }
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/oc/ipc?client=' + transport.id, false);
       xhr.setRequestHeader('Content-Type', 'application/json');
@@ -66,7 +76,9 @@ export function createMessages({
       return;
     }
     if (frame.op === 'settings') {
-      effects.update(frame.value);
+      if (frame.value?.enhancements?.historyReader === false)
+        globalThis.__ocStartup?.disableHistory();
+      (settings ?? effects).update(frame.value);
       return;
     }
     if (frame.op === 'reply') {

@@ -214,8 +214,8 @@ impl Gateway {
         }
     }
 
-    // 价格快照随增强设置分发，存储仍由 Token 模块管理。
-    async fn enhancement_settings(&self) -> Value {
+    // 桌面端使用完整快照。网页在需要时按内容指纹取一次价格表，避免阻塞启动和重连。
+    async fn web_settings(&self) -> Value {
         let mut settings = self.settings.read().await.clone();
         // 网页仅需知道能直接打开的本地端口，服务器信息留在启动器。
         settings["previewPorts"] = json!(self
@@ -230,6 +230,15 @@ impl Gateway {
         settings["pendingRelease"] = json!(pending);
         if settings["enhancements"]["tokenUsage"] == true {
             if let Some(prices) = self.prices.snapshot() {
+                settings["tokenPriceVersion"] = json!(prices.version());
+            }
+        }
+        settings
+    }
+    async fn enhancement_settings(&self) -> Value {
+        let mut settings = self.web_settings().await;
+        if settings["enhancements"]["tokenUsage"] == true {
+            if let Some(prices) = self.prices.snapshot() {
                 settings["tokenPrices"] = json!(&*prices);
             }
         }
@@ -238,8 +247,8 @@ impl Gateway {
     async fn publish_settings(&self) {
         let _update = self.settings_updates.lock().await;
         let settings = self.enhancement_settings().await;
-        self.attachment.update_settings(settings.clone()).await;
-        let wire = json!({"op":"settings","value":settings}).to_string();
+        self.attachment.update_settings(settings).await;
+        let wire = json!({"op":"settings","value":self.web_settings().await}).to_string();
         for peer in self.connections.peers.lock().await.values_mut() {
             peer.deliver(&wire);
         }

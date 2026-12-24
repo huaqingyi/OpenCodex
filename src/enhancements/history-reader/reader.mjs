@@ -59,17 +59,55 @@ function summary(thread) {
   };
 }
 
+// 截短的摘要不带下一页游标，展开时须从第一页重读，不能跳过未展示的文字。
+function excerpt(messages) {
+  return messages.slice(0, 3).reverse().map(message => message.text.length > 800
+    ? { ...message, text: message.text.slice(0, 800) + '…', shortened: true } : message);
+}
+
+// 只把连续的整页文字附在启动文档中。超出预算的页仍由后续的正常分页读取。
+async function startupPage(thread, items) {
+  const messages = [];
+  const encoder = new TextEncoder();
+  const deadline = Date.now() + 150;
+  let next = null;
+  for (let i = 0; i < 6; i++) {
+    const remaining = deadline - Date.now();
+    if (i && remaining <= 0) break;
+    let page;
+    try {
+      page = await items(next, remaining);
+    } catch (error) {
+      if (!messages.length) throw error;
+      break;
+    }
+    const rows = page.data.map(visibleMessage).filter(Boolean);
+    const candidate = messages.concat(rows);
+    const cursor = page.nextCursor || null;
+    if (next && next === cursor) break;
+    if (candidate.length > 80 || candidate.reduce((n, row) => n + row.text.length, 0) > 32768 ||
+        encoder.encode(JSON.stringify({ thread, messages: candidate, next: cursor, completePage: true })).length > 32768) {
+      if (!messages.length) return { thread, messages: excerpt(rows), next: null };
+      break;
+    }
+    messages.push(...rows);
+    next = cursor;
+    if (!next || messages.length >= 25) break;
+  }
+  return { thread, messages: messages.reverse(), next, completePage: true };
+}
+
 // 仅读取当前账号下的本机会话。方法名、主机和页大小全部固定，不接受网页传入的 RPC 指令。
 export function createReader(forHost) {
-  return async ({ threadId, cursor, search } = {}) => {
+  return async ({ threadId, cursor, search, quick = false, startup = false } = {}) => {
     if (!forHost) return { unavailable: true };
     if (threadId != null && !isUsageId(threadId)) return { missing: true };
     if (cursor != null && (typeof cursor !== 'string' || cursor.length > 4096)) return { unavailable: true };
     const local = forHost('local');
-    const request = (method, params) => local.sendRequest(method, params, { timeoutMs: 7500 });
+    const request = (method, params, timeoutMs = 7500) => local.sendRequest(method, params, { timeoutMs });
     const filters = { currentAccountOnly: true, archived: false, sortKey: 'updated_at', sortDirection: 'desc' };
     if (!threadId) {
-      const result = await request('thread/list', { ...filters, limit: 25,
+      const result = await request('thread/list', { ...filters, limit: quick ? 5 : 25,
         searchTerm: display(search, 120) || null, cursor: cursor || null });
       return {
         threads: result.data.filter(t => isUsageId(t.id) && !t.ephemeral).map(summary),
@@ -80,28 +118,33 @@ export function createReader(forHost) {
     const match = await request('thread/list', { ...filters, includedThreadIds: [threadId], limit: 1 });
     const thread = match.data.find(t => t.id === threadId && !t.ephemeral);
     if (!thread) return { missing: true };
+    const items = (position, timeoutMs) => request('thread/items/list', {
+      threadId, cursor: position, sortDirection: 'desc', limit: pageSize, deferImages: true,
+      deferOutput: { commandExecution: true, mcpToolCall: true }
+    }, timeoutMs);
+    // 启动文档走内部查询，公开 quick 请求仍只返回少量摘要。
+    if (startup && quick && !cursor) return startupPage(summary(thread), items);
     const messages = [];
     const started = Date.now();
     let length = 0;
     let next = cursor || null;
     // 长工具调用可能跨页。以原始游标推进，避免重复显示或漏掉中间的用户消息。
     for (let i = 0; i < 4; i++) {
-      const result = await request('thread/items/list', {
-        threadId, cursor: next, sortDirection: 'desc', limit: pageSize, deferImages: true,
-        deferOutput: { commandExecution: true, mcpToolCall: true }
-      });
+      const result = await items(next);
       for (const entry of result.data) {
         const message = visibleMessage(entry);
         if (message) {
           length += message.text.length;
           messages.push(message);
+          if (quick && messages.length >= 3) break;
         }
       }
+      if (quick && (messages.length || i >= 1)) { next = null; break; }
       if (next && next === result.nextCursor) throw Error('Unchanged history cursor');
       next = result.nextCursor || null;
       // 首屏优先快速返回，向前翻页时多取几段，降低长对话在手机上的操作次数。
       if (!next || messages.length >= (cursor ? 36 : 10) || length >= 96000 || Date.now() - started > 6000) break;
     }
-    return { thread: summary(thread), messages: messages.reverse(), next };
+    return { thread: summary(thread), messages: quick ? excerpt(messages) : messages.reverse(), next };
   };
 }

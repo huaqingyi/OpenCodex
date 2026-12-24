@@ -31,7 +31,19 @@ await build({
   format: 'iife',
   platform: 'browser',
   target: 'es2022',
-  sourcemap: true
+  minify: true,
+  // 网页运行时以内容寻址，避免请求磁盘上仅供开发的源码映射。
+  sourcemap: 'external'
+});
+// 首屏不依赖完整桥接或桌面模块，直接随网关分发。
+await build({
+  entryPoints: [root + 'src/browser/startup.mjs'],
+  outfile: root + 'dist/startup.js',
+  bundle: true,
+  minify: true,
+  format: 'iife',
+  platform: 'browser',
+  target: 'es2022'
 });
 console.log('OpenCodex browser build complete');
 // 分开打包客户端和无界面模式需要的启动器服务，桌面客户端只加载前者。

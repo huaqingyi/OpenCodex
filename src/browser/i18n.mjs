@@ -2,9 +2,6 @@ import { createI18n } from '../i18n.mjs';
 
 // 同一语义键对应简体中文和英文文案。
 export const { t, localize, setMessage } = createI18n({
-  'browser.connection.loadingApp': ["正在加载 Codex…", "Loading Codex…"],
-  'browser.connection.slowStart': ["加载时间较长，仍在连接…", "Still connecting…"],
-  'browser.connection.reload': ["重新加载", "Reload"],
   'browser.connection.rpcUnavailable': ["无法识别当前宿主的 RPC 运行时", "Could not identify the host RPC runtime"],
   'browser.connection.readStateChanged': ["阅读状态会话已变更", "The read state session has changed"],
   'browser.connection.unsupportedPreloadModule': ["本机 preload 需要尚未适配的模块：{name}", "The desktop preload requires an unsupported module: {name}"],

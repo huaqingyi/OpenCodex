@@ -294,6 +294,82 @@ mod integration {
         running.stop().await;
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
+    // 动态配置不下发完整价格表，静态快照必须满足登录、版本和开关三项条件。
+    #[tokio::test]
+    async fn startup_assets_require_login_and_current_snapshot() {
+        let (root, _, running, base) = setup().await;
+        let g = &running.gateway;
+        g.prices.set_enabled(true);
+        g.settings.write().await["enhancements"]["tokenUsage"] = json!(true);
+        let settings = g.web_settings().await;
+        let version = settings["tokenPriceVersion"].as_str().unwrap();
+        assert!(settings.get("tokenPrices").is_none());
+        let price = format!("{base}/oc/prices/{version}");
+        let http = reqwest::Client::new();
+        let cookie = login(&base).await;
+        for url in [
+            &price,
+            &format!("{base}{}", bootstrap::STARTUP.path),
+            &format!("{base}{}", bootstrap::BROWSER.path),
+        ] {
+            assert_eq!(http.get(url).send().await.unwrap().status(), 401);
+            let res = http
+                .get(url)
+                .header("cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 200);
+            assert_eq!(
+                res.headers()["cache-control"],
+                "private, max-age=31536000, immutable"
+            );
+            let tag = res.headers()["etag"].clone();
+            if url == &price {
+                assert_eq!(res.headers()["content-type"], "application/json");
+                let bytes = res.bytes().await.unwrap();
+                assert_eq!(crate::assets::fingerprint(&bytes), version);
+            }
+            let again = http
+                .get(url)
+                .header("cookie", &cookie)
+                .header("if-none-match", tag)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(again.status(), 304);
+        }
+        let bootstrap = http
+            .get(format!("{base}/oc/bootstrap.js"))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bootstrap.headers()["cache-control"], "no-store");
+        assert!(!bootstrap.text().await.unwrap().contains("tokenPrices"));
+        assert_eq!(
+            http.get(format!("{price}0"))
+                .header("cookie", &cookie)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        g.settings.write().await["enhancements"]["tokenUsage"] = json!(false);
+        assert_eq!(
+            http.get(&price)
+                .header("cookie", &cookie)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        running.stop().await;
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
     // 阅读页使用独立 HTTP 认证，无需创建具备写入能力的网页连接。
     #[tokio::test]
     async fn history_requires_auth_origin_and_enabled_feature() {
@@ -557,6 +633,70 @@ mod integration {
         );
         second.stop().await;
         tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+}
+
+#[test]
+fn startup_respects_feature_switch_and_preload_order() {
+    let html = r#"<html><head><meta name="codex-primary-runtime-preload" content="/assets/async/42.123456abcd.js"></head><body><div id="root"></div><script type="module" src="/assets/app.js"></script></body></html>"#;
+    let id = "00112233-4455-6677-8899-aabbccddeeff";
+    let render = |enabled| {
+        bootstrap::application_html(
+            html,
+            Some(id),
+            crate::locale::Locale::Chinese,
+            enabled,
+            Some("{{READ}}uniqueText"),
+        )
+    };
+    let active = render(true);
+    assert!(active.contains("{{READ}}uniqueText"));
+    assert!(active.contains(&format!("history#thread={id}")));
+    let order = [
+        "<aside data-oc-boot",
+        "<script src=\"/oc/start.",
+        "<script src=\"/oc/bootstrap.js",
+        "<script src=\"/oc/browser.",
+        "<script type=\"module\"",
+    ];
+    assert!(order
+        .windows(2)
+        .all(|pair| active.find(pair[0]).unwrap() < active.find(pair[1]).unwrap()));
+    let off = render(false);
+    assert!(!off.contains("uniqueText"));
+    assert!(off.contains(&format!("history#thread={id}\" hidden")));
+}
+
+#[test]
+fn only_defer_known_modules_on_home_pages_with_history() {
+    let html = r#"<html><head><meta name="codex-primary-runtime-preload" content="/assets/async/42.123456abcd.js"></head><body><div id="root"></div><script type="module" src="/assets/1.123456abcd.js"></script><script type="module" src="/assets/2.123456abcd.js"></script></body></html>"#;
+    let render = |source: &str, id, history, preview| {
+        bootstrap::application_html(source, id, crate::locale::Locale::Chinese, history, preview)
+    };
+    let data = Some("encoded");
+    let home = render(html, None, true, data);
+    assert!(home.contains(r#"<meta name="oc-home-modules">"#));
+    let (_, scripts) = home.split_once("<template data-oc-home-modules>").unwrap();
+    assert_eq!(scripts.matches("type=\"module\"").count(), 2);
+    assert!(scripts.find("1.123456").unwrap() < scripts.find("2.123456").unwrap());
+    for original in [
+        render(html, Some("direct"), true, data),
+        render(html, None, false, data),
+        render(html, None, true, None),
+        render(
+            &html.replacen("<script ", "<script async ", 1),
+            None,
+            true,
+            data,
+        ),
+        render(
+            &html.replace("/assets/1.", "https://test.invalid/1."),
+            None,
+            true,
+            data,
+        ),
+    ] {
+        assert!(!original.contains("oc-home-modules"));
     }
 }
 
