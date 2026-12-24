@@ -2,12 +2,13 @@
 mod agents;
 use super::context::{ContextHistory, ContextSummary};
 pub(super) use agents::AgentLinks;
+use aho_corasick::AhoCorasick;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
@@ -433,66 +434,144 @@ impl History {
     }
 }
 
-fn read_history(path: &Path, end: u64) -> std::io::Result<History> {
+// 只保留文件标识及头尾摘要。文件轮换、覆写、未写完的尾行必须从头恢复。
+#[derive(PartialEq)]
+struct Boundary {
+    #[cfg(unix)]
+    device_inode: (u64, u64),
+    created: Option<SystemTime>,
+    digest: [u8; 32],
+}
+
+fn boundary(file: &mut File, length: u64) -> std::io::Result<Option<Boundary>> {
+    use sha2::{Digest, Sha256};
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    if length == 0 {
+        return Ok(None);
+    }
+    let meta = file.metadata()?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 4096];
+    let count = length.min(buffer.len() as u64) as usize;
+    for start in [0, length - count as u64] {
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut buffer[..count])?;
+        digest.update(&buffer[..count]);
+    }
+    if buffer[count - 1] != b'\n' {
+        return Ok(None);
+    }
+    Ok(Some(Boundary {
+        #[cfg(unix)]
+        device_inode: (meta.dev(), meta.ino()),
+        created: meta.created().ok(),
+        digest: digest.finalize().into(),
+    }))
+}
+
+fn read_history(
+    path: &Path,
+    end: u64,
+    old: Option<Parsed>,
+    live: bool,
+) -> std::io::Result<(History, u64, Option<Boundary>)> {
+    let mut file = File::open(path)?;
     let mut history = History::default();
-    let mut reader = BufReader::new(File::open(path)?.take(end));
-    let mut line = Vec::new();
     let mut ordinal = 0;
-    while reader.read_until(b'\n', &mut line)? > 0 {
-        // 继承的历史用于还原窗口，不再次计入本线程的请求与任务关系。
+    let mut offset = 0;
+    // 每次只增量处理当前完整、未压缩的追加日志。固定字节边界与分段恢复仍使用原语义。
+    if live {
+        if let Some(entry) = old.filter(|entry| {
+            entry.length < end && !entry.history.incomplete && entry.boundary.is_some()
+        }) {
+            if boundary(&mut file, entry.length)? == entry.boundary {
+                ordinal = entry.ordinal;
+                history = entry.history;
+                offset = entry.length;
+            }
+        }
+    }
+    let checkpoint = if live {
+        boundary(&mut file, end)?
+    } else {
+        None
+    };
+    file.seek(SeekFrom::Start(offset))?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file.take(end - offset));
+    let mut line = Vec::new();
+    // 只消费首 512 字节即可排除长文本、图片和无关的工具结果。略过其余部分时无须扩展缓冲。
+    static RECORDS: std::sync::LazyLock<AhoCorasick> = std::sync::LazyLock::new(|| {
+        AhoCorasick::new([
+            "\"session_meta\"",
+            "\"turn_context\"",
+            "\"thread_settings_applied\"",
+            "\"SubAgentActivity\"",
+            "\"collab_agent_spawn_end\"",
+            "\"token_usage_record\"",
+            "\"token_count\"",
+            "\"task_started\"",
+            "\"task_complete\"",
+            "\"turn_started\"",
+            "\"turn_completed\"",
+            "\"turn_aborted\"",
+            "\"model_reroute\"",
+        ])
+        .unwrap()
+    });
+    static TOOLS: std::sync::LazyLock<AhoCorasick> = std::sync::LazyLock::new(|| {
+        AhoCorasick::new([
+            "\"function_call",
+            "\"custom_tool_call",
+            "\"local_shell_call",
+            "\"tool_search_",
+            "\"computer_call",
+            "\"web_search_call\"",
+            "\"image_generation_call\"",
+        ])
+        .unwrap()
+    });
+    loop {
+        line.clear();
+        if (&mut reader).take(512).read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
         let inherited = ordinal < history.usage_start;
         ordinal += 1;
-        if inherited {
-            line.clear();
+        let response = line
+            .windows(b"\"response_item\"".len())
+            .any(|v| v == b"\"response_item\"");
+        let wanted = !inherited
+            && if response {
+                history.active_timing().is_some() && TOOLS.is_match(&line)
+            } else {
+                RECORDS.is_match(&line)
+            };
+        if !line.ends_with(b"\n") {
+            if !wanted {
+                reader.skip_until(b'\n')?;
+                continue;
+            }
+            reader.read_until(b'\n', &mut line)?;
+        }
+        if !wanted {
             continue;
         }
-        let head = &line[..line.len().min(512)];
-        let has = |marker: &[u8]| head.windows(marker.len()).any(|window| window == marker);
-        if has(b"\"response_item\"") {
-            if let Some(timing) = history.active_timing().filter(|_| {
-                [
-                    b"\"function_call".as_slice(),
-                    b"\"custom_tool_call",
-                    b"\"local_shell_call",
-                    b"\"tool_search_",
-                    b"\"computer_call",
-                    b"\"web_search_call\"",
-                    b"\"image_generation_call\"",
-                ]
-                .into_iter()
-                .any(&has)
-            }) {
-                // 只读取配对所需字段，工具的参数和输出可以直接跳过。
+        if response {
+            if let Some(timing) = history.active_timing() {
                 match serde_json::from_slice::<LoggedTool<'_>>(&line) {
                     Ok(tool) => timing.record_tool(tool.payload, Some(tool.timestamp)),
                     Err(_) => timing.paired = false,
                 }
             }
-        } else if [
-            b"\"session_meta\"".as_slice(),
-            b"\"turn_context\"",
-            b"\"thread_settings_applied\"",
-            b"\"SubAgentActivity\"",
-            b"\"collab_agent_spawn_end\"",
-            b"\"token_usage_record\"",
-            b"\"token_count\"",
-            b"\"task_started\"",
-            b"\"task_complete\"",
-            b"\"turn_started\"",
-            b"\"turn_completed\"",
-            b"\"turn_aborted\"",
-            b"\"model_reroute\"",
-        ]
-        .into_iter()
-        .any(has)
-        {
-            if let Ok(row) = serde_json::from_slice::<Value>(&line) {
-                history.record(&row);
-            }
+        } else if let Ok(row) = serde_json::from_slice::<Value>(&line) {
+            history.record(&row);
         }
-        line.clear();
     }
-    Ok(history)
+    if reader.get_ref().limit() != 0 {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok((history, ordinal, checkpoint))
 }
 
 #[derive(Clone)]
@@ -553,6 +632,8 @@ fn index_files(dir: &Path, output: &mut Vec<RolloutFile>) {
 
 struct Parsed {
     history: History,
+    boundary: Option<Boundary>,
+    ordinal: u64,
     length: u64,
     modified: SystemTime,
     used: Instant,
@@ -771,13 +852,18 @@ impl Rollouts {
         if !self.parsed.get(&key).is_some_and(|entry| {
             !entry.history.incomplete && entry.length == length && entry.modified == modified
         }) {
-            let history = if restore {
+            let previous = self.parsed.remove(&key);
+            let (history, ordinal, boundary) = if restore {
                 let boundary = end.or_else(|| (!file.compressed).then_some(length));
-                read_context_file(&self.index, file, boundary, &mut HashSet::new())
-                    .ok()?
-                    .usage
+                (
+                    read_context_file(&self.index, file, boundary, &mut HashSet::new())
+                        .ok()?
+                        .usage,
+                    0,
+                    None,
+                )
             } else {
-                read_history(&file.path, end.unwrap_or(length)).ok()?
+                read_history(&file.path, end.unwrap_or(length), previous, end.is_none()).ok()?
             };
             if self.parsed.len() >= 40 {
                 if let Some(oldest) = self
@@ -793,6 +879,8 @@ impl Rollouts {
                 key.clone(),
                 Parsed {
                     history,
+                    ordinal,
+                    boundary,
                     length,
                     modified,
                     used: Instant::now(),
@@ -895,19 +983,25 @@ impl Rollouts {
                 .cloned()
                 .collect()
         };
+        // 所有候选共用一次构建。UUID 长度相同，命中后仍需过滤已经归属的轮次。
+        let wanted = turns.iter().copied().collect::<Vec<_>>();
+        let mut matcher = None;
         for file in files {
             if turns.is_empty() {
                 break;
             }
             if thread.is_none() && !self.parsed.contains_key(&(file.path.clone(), None, false)) {
-                // 没有会话 ID 时先匹配轮次字符串，再解析可能对应的文件。
-                let Ok(data) = fs::read(&file.path) else {
+                let Ok(source) = File::open(&file.path) else {
                     continue;
                 };
-                if !turns.iter().any(|id| {
-                    let id = id.to_string();
-                    let bytes = id.as_bytes();
-                    data.windows(bytes.len()).any(|window| window == bytes)
+                let search = matcher.get_or_insert_with(|| {
+                    AhoCorasick::new(wanted.iter().map(Uuid::to_string)).ok()
+                });
+                // 流式扫描跨块的轮次编号，读失败或构建失败时交给原有解析器处理。
+                if search.as_ref().is_some_and(|search| {
+                    !search.stream_find_iter(source).any(|hit| {
+                        hit.map_or(true, |m| turns.contains(&wanted[m.pattern().as_usize()]))
+                    })
                 }) {
                     continue;
                 }

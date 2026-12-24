@@ -7,6 +7,7 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+aho-corasick = "1"
 dunce = "1"
 if-addrs = { version = "0.16", features = ["link-local"] }
 flate2 = "1"

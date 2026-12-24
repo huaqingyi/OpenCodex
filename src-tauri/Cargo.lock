@@ -2787,6 +2787,7 @@ dependencies = [
 name = "opencodex"
 version = "3.0.1"
 dependencies = [
+ "aho-corasick",
  "argon2",
  "axum",
  "base64 0.22.1",

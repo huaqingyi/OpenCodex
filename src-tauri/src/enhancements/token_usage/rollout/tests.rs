@@ -52,6 +52,44 @@ fn counts(calls: &[RequestUsage]) -> Vec<u64> {
 }
 
 #[test]
+fn fallback_finds_split_identifiers_and_filters_resolved_turns() {
+    let logs = Logs::new();
+    let [old, recent, x, y] = std::array::from_fn(|_| Uuid::new_v4());
+    logs.write(old, None, vec![start(y, None), call(y, 32)]);
+    logs.write(recent, None, vec![start(x, None), call(x, 12)]);
+    let mut db = Rollouts::new(logs.0.clone());
+    db.index();
+    // 让轮次横跨常见读取边界。旧文件同时引用已命中和待查轮次。
+    db.index.sort_by_key(|f| f.thread_id != recent);
+    let path = &db.index[1].path;
+    let rows = fs::read(path).unwrap();
+    let mut data = format!("{{\"padding\":\"{x}").into_bytes();
+    data.resize(65536 - 17, b'a');
+    data.extend_from_slice(y.to_string().as_bytes());
+    data.extend_from_slice(b"\"}\n");
+    data.extend_from_slice(&rows);
+    fs::write(path, data).unwrap();
+    let result = db.read(None, &[x, x, y], false);
+    assert_eq!(counts(&result.calls[&x]), [12]);
+    assert_eq!(counts(&result.calls[&y]), [32]);
+    let data = vec![b'a'; 65536 - 17]
+        .into_iter()
+        .chain(y.to_string().bytes())
+        .collect::<Vec<_>>();
+    let search = AhoCorasick::new([x.to_string(), y.to_string()]).unwrap();
+    assert_eq!(
+        search
+            .stream_find_iter(std::io::Cursor::new(data))
+            .next()
+            .unwrap()
+            .unwrap()
+            .pattern()
+            .as_usize(),
+        1
+    );
+}
+
+#[test]
 fn reused_child_single_and_batch_match_even_without_interaction_event() {
     let logs = Logs::new();
     let [root, a, t, u, x, y] = std::array::from_fn(|_| Uuid::new_v4());
@@ -390,4 +428,53 @@ fn large_tree_reuses_turn_index_and_only_reloads_changed_child() {
     assert_eq!(db.agents.loads, 49);
     assert_eq!(db.read(Some(root), &[t], true).agent_calls[&t].len(), 25);
     assert_eq!(db.agents.loads, 49);
+}
+
+#[test]
+fn usage_append_partial_rows_and_replaced_prefix_match_fresh_reads() {
+    use std::io::Write;
+    let logs = Logs::new();
+    let [thread, t, u] = std::array::from_fn(|_| Uuid::new_v4());
+    let initial = logs.write(thread, None, vec![start(t, None), call(t, 13)]);
+    let mut db = Rollouts::new(logs.0.clone());
+    assert_eq!(counts(&db.read(Some(thread), &[t], false).calls[&t]), [13]);
+    let path = db.index[0].path.clone();
+    let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(
+        writer,
+        "{}",
+        json!({"type":"response_item","payload":{"type":"message","text":"x".repeat(1024*1024)}})
+    )
+    .unwrap();
+    writeln!(writer, "{}", start(u, None)).unwrap();
+    let record = call(u, 42).to_string();
+    writer.write_all(&record.as_bytes()[..17]).unwrap();
+    assert!(!db.read(Some(thread), &[t, u], false).calls.contains_key(&u));
+    writeln!(writer, "{}", &record[17..]).unwrap();
+    assert_eq!(
+        counts(&db.read(Some(thread), &[t, u], false).calls[&u]),
+        [42]
+    );
+    writeln!(writer, "{}", call(u, 43)).unwrap();
+    assert_eq!(
+        counts(&db.read(Some(thread), &[u], false).calls[&u]),
+        [42, 43]
+    );
+    assert_eq!(db.parsed.values().next().unwrap().ordinal, 7);
+    drop(writer);
+    // 同一路径换成更长文件，再截短，均须丢弃旧轮次。
+    logs.write(
+        thread,
+        None,
+        vec![
+            start(u, None),
+            call(u, 100),
+            json!({"text":"x".repeat(1050000)}),
+        ],
+    );
+    let replaced = db.read(Some(thread), &[t, u], false);
+    assert_eq!(counts(&replaced.calls[&u]), [100]);
+    assert!(!replaced.calls.contains_key(&t));
+    assert!(logs.write(thread, None, vec![start(t, None), call(t, 3)]) <= initial);
+    assert_eq!(counts(&db.read(Some(thread), &[t], false).calls[&t]), [3]);
 }
