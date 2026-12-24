@@ -100,6 +100,17 @@ export function usageView(schedule) {
       font-weight:600;
     }
     /* 触屏长按查看详情时，只禁止选中统计文字，保留消息正文的复制能力。 */
+    /* 窄屏上时间和模型名保持完整，仅让统计文字在原操作行的剩余宽度内换行。 */
+    @media (max-width: 767px) {
+      ${ACTIONS} span:has(> [data-oc-usage]) {
+        max-width: calc(100% - 0.5rem);
+        min-width: 0;
+      }
+      ${ACTIONS} span:has(+ [data-oc-usage]),
+      ${ACTIONS} time:has(+ [data-oc-usage]) { flex: none; }
+      [data-oc-usage] { min-width: 0; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
+      [data-oc-usage-model]::before { flex: none; }
+    }
     @media (any-pointer: coarse) {
       [data-oc-usage], [data-oc-usage-tooltip], [data-oc-usage-tooltip] * {
         -webkit-touch-callout: none;
