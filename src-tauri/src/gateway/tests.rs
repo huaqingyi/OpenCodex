@@ -129,6 +129,46 @@ mod integration {
         }
     }
     #[tokio::test]
+    async fn foreground_probe_does_not_advance_replay_or_ack() {
+        let (root, _, running, base) = setup().await;
+        let cookie = login(&base).await;
+        let id = uuid::Uuid::new_v4();
+        let mut ws = connect(&base, &cookie, &format!("{id}&resume=0")).await;
+        let ready: Value =
+            serde_json::from_str(&next_data(&mut ws).await.into_text().unwrap()).unwrap();
+        assert_eq!(ready["probe"], true);
+        let generation = ready["generation"].as_str().unwrap();
+        next_data(&mut ws).await;
+        let routes = next_data(&mut ws).await;
+        // 唤醒探测不应该让客户端丢掉之前未确认的路由快照。
+        ws.send(WsMessage::Text(r#"{"op":"probe"}"#.into()))
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(3), next_data(&mut ws))
+            .await
+            .unwrap();
+        assert_eq!(reply.into_text().unwrap().as_str(), r#"{"op":"alive"}"#);
+        let mut resumed = connect(
+            &base,
+            &cookie,
+            &format!("{id}&resume=1&generation={generation}"),
+        )
+        .await;
+        let hello: Value =
+            serde_json::from_str(&next_data(&mut resumed).await.into_text().unwrap()).unwrap();
+        assert_eq!(hello["ack"], 0);
+        assert_eq!(hello["generation"], generation);
+        assert_eq!(next_data(&mut resumed).await, routes);
+        let settings: Value =
+            serde_json::from_str(&next_data(&mut resumed).await.into_text().unwrap()).unwrap();
+        assert_eq!(settings["seq"], 3);
+        assert_eq!(settings["value"]["op"], "settings");
+        resumed.close(None).await.unwrap();
+        running.stop().await;
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn gzip_round_trip_and_plain_replay() {
         use std::io::Read;
         let (root, _, running, base) = setup().await;

@@ -326,7 +326,7 @@ impl Gateway {
             claims.remove(id);
             used.insert(id.into(), session.expires + 120);
             if let Some(recovery) = &peer.recovery {
-                let mut ready = json!({"op":"session","generation":recovery.generation,"ack":recovery.received});
+                let mut ready = json!({"op":"session","generation":recovery.generation,"ack":recovery.received,"probe":true});
                 if gzip {
                     ready["codec"] = json!("gzip1");
                 }
@@ -353,6 +353,11 @@ impl Gateway {
         let Some(recovery) = &mut peer.recovery else {
             return true;
         };
+        // 网页恢复可见时检查原连接。这里只回复当前通道，不推进序号或记录历史。
+        if frame["op"] == "probe" && frame.get("seq").is_none() {
+            let _ = tx.send(Message::Text(r#"{"op":"alive"}"#.into()));
+            return false;
+        }
         if let Some(ack) = frame["ack"].as_u64().filter(|ack| *ack <= recovery.sent) {
             recovery.acknowledge(ack);
         }

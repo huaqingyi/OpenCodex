@@ -1,4 +1,5 @@
 import { t } from './i18n.mjs';
+import { watchConnection } from './liveness.mjs';
 import { decodeMessage, encodeMessage, supportsGzip } from './websocket-codec.mjs';
 
 // 只标记会话换代取消的请求，普通断线和宿主返回的错误仍按原流程处理。
@@ -22,7 +23,7 @@ export function createSession(id, next, recovery) {
       outbound.delete(seq);
     }
   };
-  let write, flush;
+  let write, flush, monitor;
   let offerGzip = recovery && supportsGzip() && new URLSearchParams(location.search).get('oc_plain') !== '1';
   function send(frame) {
     if (closed || (!recovery && (!socket || socket.readyState >= 2))) throw Error(t('browser.connection.disconnected'));
@@ -42,6 +43,8 @@ export function createSession(id, next, recovery) {
   }
   function loseSocket(current, code) {
     if (socket !== current) return;
+    monitor?.dispose();
+    monitor = undefined;
     socket = undefined;
     write = flush = undefined;
     online = false;
@@ -119,6 +122,7 @@ export function createSession(id, next, recovery) {
     };
     const handlePacket = packet => {
       try {
+        monitor?.receive(packet);
         // 兼容网关旧版发送的裸事件；可恢复会话仍须等确认后才发送队列。
         if (!recovery || (generation == null && !['session', 'frame', 'ack'].includes(packet.op))) {
           void receive(packet).catch(error => fault(error.message));
@@ -131,6 +135,14 @@ export function createSession(id, next, recovery) {
           generation = packet.generation;
           acknowledge(packet.ack);
           online = true;
+          // 仅新网关声明支持探测。旧连接的超时回调不能打断新的会话。
+          if (Object.hasOwn(packet, 'probe') && packet.probe === true && !monitor) {
+            monitor = watchConnection(current, () => {
+              if (socket !== current || closed) return;
+              loseSocket(current, 4000);
+              current.close(4000);
+            });
+          }
           for (const [seq, frame] of outbound) write(seq, frame);
           recovery.connected(reset);
           reset = false;
@@ -218,6 +230,8 @@ export function createSession(id, next, recovery) {
     close() {
       if (closed) return;
       closed = true;
+      monitor?.dispose();
+      monitor = undefined;
       if (connectTimer !== undefined) clearTimeout(connectTimer);
       if (ackTimer !== undefined) clearTimeout(ackTimer);
       try {

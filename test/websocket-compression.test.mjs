@@ -41,9 +41,9 @@ async function browser(t, overrides = {}) {
       this.onclose({ code });
     }
     deliver(data) { this.onmessage({ data }); }
-    handshake(codec) {
+    handshake(codec, probe) {
       this.onopen();
-      this.deliver(JSON.stringify({ op: 'session', generation: 'first', ack: 0, codec }));
+      this.deliver(JSON.stringify({ op: 'session', generation: 'first', ack: 0, codec, probe }));
     }
   }
   const { module, context } = await loadModule('../../src/browser/session.mjs', {
@@ -304,5 +304,77 @@ test('升级请求卡住时主动断开，旧连接迟到的回调不能影响�
   expire();
   assert.equal(page.session.readyState, 1);
   assert.equal(timers.size, 0);
+  assert.deepEqual(page.disconnected, [4000]);
+});
+
+// 直接驱动网页生命周期，独立推进握手、空闲和探测三个时钟。
+async function mobile(t) {
+  const document = Object.assign(new EventTarget(), { hidden: false });
+  const window = new EventTarget();
+  const timers = new Map();
+  const page = await browser(t, {
+    document, window,
+    setTimeout: (fn, ms) => { timers.set(fn, ms); return fn; },
+    clearTimeout: fn => timers.delete(fn)
+  });
+  const visible = active => {
+    document.hidden = !active;
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  const tick = delay => {
+    const callback = [...timers].find(([, ms]) => ms === delay)?.[0];
+    assert.ok(callback);
+    timers.delete(callback);
+    callback();
+  };
+  return { page, window, visible, timers, tick };
+}
+
+test('恢复到前台会主动检查连接，后台暂停计时，同一次唤醒只发送一次探测', async t => {
+  const { page, visible, window, timers, tick } = await mobile(t);
+  const { socket, session } = page;
+  socket.handshake('gzip1', true);
+  visible(false);
+  window.dispatchEvent(new Event('online'));
+  assert.equal(timers.size, 0);
+  visible(true);
+  window.dispatchEvent(new Event('online'));
+  assert.deepEqual(socket.frames.map(text => JSON.parse(text)), [{ op: 'probe' }]);
+  socket.deliver('{"op":"alive"}');
+  await settle();
+  assert.deepEqual([...timers.values()], [25000]);
+  tick(25000);
+  visible(false);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(page.disconnected, []);
+  session.close();
+  visible(true);
+  assert.equal(timers.size, 0);
+  assert.equal(socket.frames.length, 2);
+});
+
+test('切回手机时无响应会恢复原会话，只补发未确认消息，旧超时不影响新连接', async t => {
+  const { page, visible, timers, tick } = await mobile(t);
+  const { socket, session } = page;
+  socket.handshake(undefined, true);
+  session.send({ value: 'sent' });
+  socket.deliver('{"op":"ack","ack":1}');
+  socket.deliver('{"op":"frame","seq":1,"value":"first"}');
+  visible(false);
+  visible(true);
+  session.send({ value: 'pending' });
+  const stale = [...timers].find(([, ms]) => ms === 8000)[0];
+  tick(8000);
+  assert.deepEqual(page.disconnected, [4000]);
+  assert.equal(timers.size, 0);
+  session.connect();
+  assert.equal(page.socket.url.searchParams.get('resume'), '1');
+  assert.equal(page.socket.url.searchParams.get('generation'), 'first');
+  page.socket.handshake(undefined, true);
+  stale();
+  socket.deliver('{"op":"alive"}');
+  assert.equal(session.readyState, 1);
+  assert.deepEqual(page.socket.frames.map(v => JSON.parse(v)), [{ value: 'pending', seq: 2, ack: 1 }]);
+  assert.deepEqual(page.received, ['first']);
   assert.deepEqual(page.disconnected, [4000]);
 });
