@@ -34,7 +34,9 @@ An instance accepts up to eight HTTP applications on `127.0.0.1`. The example ne
 
 ## Connect
 
-Adapt the [Caddy example](private-access.caddy) to your domain names and ports. Add both site blocks to the existing configuration, retain the Host and WebSocket handling and overwrite the client IP header at the trusted edge. Validate the complete configuration before a graceful reload.
+Adapt the [Caddy example](private-access.caddy) to your domain names and ports. Even with wildcard DNS, use exact hostnames for chat and previews. Import the entire example, including the shared `oc_offline` snippet. Retain the Host and WebSocket handling and overwrite the client IP header at the trusted edge. Validate the complete configuration before a graceful reload.
+
+If the tunnel is unavailable, the browser shows a connection notice and retries every 15 seconds on the home page, conversation links, the project picker and the preview home page. The notice only retries GET requests for these pages. It never resubmits a login, upload or message.
 
 ```sh
 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile

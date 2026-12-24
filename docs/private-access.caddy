@@ -1,32 +1,71 @@
+# 隧道暂时不可达时，只有浏览器打开的只读页面会重试。保留 API 错误码和认证响应。
+(oc_offline) {
+	handle_errors 502 503 504 {
+		@oc_page {
+			method GET
+			path / /c/* /oc/previews
+			header Accept *text/html*
+		}
+		handle @oc_page {
+			header {
+				Content-Type "text/html; charset=utf-8"
+				Cache-Control "no-store"
+				Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+				Referrer-Policy "no-referrer"
+				Retry-After "15"
+				Refresh "15"
+			}
+			respond <<HTML
+				<!doctype html>
+				<html lang="zh-CN"><head><meta charset="utf-8">
+				<meta name="viewport" content="width=device-width,initial-scale=1">
+				<title>正在重新连接 · OpenCodex</title></head>
+				<body style="margin:0;display:grid;place-items:center;min-height:100dvh;color-scheme:light dark;background:Canvas;color:CanvasText;font:16px/1.65 system-ui,sans-serif">
+				<main style="max-width:23rem;padding:24px">
+				<small style="opacity:.68">OpenCodex</small>
+				<h1 style="font-size:1.4rem;margin:12px 0 6px">暂时连不上电脑</h1>
+				<p style="margin:0 0 24px;opacity:.8">页面将在 15 秒后重试。如果一直没有恢复，请确认电脑已唤醒、已联网，并且 OpenCodex 正在运行。</p>
+				<a href="" style="display:inline-block;padding:11px 20px;border-radius:24px;background:#14785f;color:white;text-decoration:none">立即重试</a>
+				</main></body></html>
+				HTML 503
+		}
+		handle {
+			header Cache-Control "no-store"
+			respond "{err.status_code}"
+		}
+	}
+}
 # 只转发到两个已经鉴权的回环端口，调试端口和开发端口始终留在本机。
 codex.example.com {
-    header {
-        X-Robots-Tag "noindex, nofollow, noarchive"
-        X-Frame-Options "SAMEORIGIN"
-        X-Content-Type-Options "nosniff"
-    }
-    @internal path /oc/health
-    respond @internal 404
-    reverse_proxy 127.0.0.1:29448 {
-        header_up X-OC-Client-IP {remote_host}
-        stream_close_delay 2m
-        transport http {
-            dial_timeout 4s
-            response_header_timeout 60s
-        }
-    }
+	import oc_offline
+	header {
+		X-Robots-Tag "noindex, nofollow, noarchive"
+		X-Frame-Options "SAMEORIGIN"
+		X-Content-Type-Options "nosniff"
+	}
+	@internal path /oc/health
+	respond @internal 404
+	reverse_proxy 127.0.0.1:29448 {
+		header_up X-OC-Client-IP {remote_host}
+		stream_close_delay 2m
+		transport http {
+			dial_timeout 4s
+			response_header_timeout 60s
+		}
+	}
 }
 preview.example.com {
-    header {
-        X-Robots-Tag "noindex, nofollow, noarchive"
-        X-Frame-Options "DENY"
-        X-Content-Type-Options "nosniff"
-    }
-    reverse_proxy 127.0.0.1:29449 {
-        stream_close_delay 2m
-        transport http {
-            dial_timeout 4s
-            response_header_timeout 35s
-        }
-    }
+	import oc_offline
+	header {
+		X-Robots-Tag "noindex, nofollow, noarchive"
+		X-Frame-Options "DENY"
+		X-Content-Type-Options "nosniff"
+	}
+	reverse_proxy 127.0.0.1:29449 {
+		stream_close_delay 2m
+		transport http {
+			dial_timeout 4s
+			response_header_timeout 35s
+		}
+	}
 }

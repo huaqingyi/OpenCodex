@@ -34,7 +34,9 @@
 
 ## 连接服务器
 
-将 [Caddy 示例](private-access.caddy) 中的主机名和端口换成实际值。把两个站点加入现有配置，在服务器上验证完整配置再平滑重载。保留原始 Host、WebSocket 和客户端地址覆写。健康检查只供回环访问。
+将 [Caddy 示例](private-access.caddy) 中的主机名和端口换成实际值。使用泛解析时，仍为会话和预览分别设置准确的主机名。把两个站点及共用的 `oc_offline` 片段加入现有配置，在服务器上验证完整配置再平滑重载。保留原始 Host、WebSocket 和客户端地址覆写。健康检查只供回环访问。
+
+隧道断开时，从浏览器打开首页、会话直链、项目列表或预览首页会显示连接提示，每 15 秒重试一次。重试只适用于这些页面的 GET 请求。登录、文件上传和消息提交都不会由此页面重发。
 
 ```sh
 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
