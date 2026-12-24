@@ -53,21 +53,15 @@ On the server, check that `curl -fsS http://127.0.0.1:29448/oc/health` returns `
 
 ## Opening a conversation on a phone
 
-After sign-in, the app starts immediately and shows up to five recent chats while it loads. Select a title to open the original conversation. Direct links can show up to three recent excerpts before the chat takes over. Choose **Earlier messages** to page back and **Open full chat** to return to the chat. Phone screens support one-finger scrolling and suppress pinch zoom in portrait and landscape.
+The home page, sidebar, pinned items and direct links all open the native Codex interface and composer. Phones support one-finger scrolling and suppress pinch zoom in portrait and landscape.
 
-Drafts in the startup panel live only on the current page. Tap **Move to composer** when the chat is ready, review the text, then send it manually. Copy your draft before reloading or closing the page. Copy is also available if the chat changes, the composer is occupied or its destination cannot be verified. Disabling **Read-only history** turns off the preview and new startup drafts.
-
-The authenticated document can carry up to 32 KiB of history JSON before HTML escaping. It expands contiguous messages locally first. Large responses or slow desktop reads fall back to excerpts or a separate request. Each new history request checks the current account and archive status. The document, chat data and dynamic bootstrap use `no-store`. Keeping the browser’s private cache of fingerprinted scripts and styles helps on repeat visits.
+Direct links use the built-in startup route. The browser preloads static assets and lets Codex load the conversation. The document, chat data and dynamic bootstrap use `no-store`. Keeping the browser’s private cache of fingerprinted scripts and styles helps on repeat visits.
 
 Bookmark `https://codex.example.com/oc/history` to search titles and read saved text without taking over an active chat. Tool results, reasoning and attachments are omitted. The reader marks text shortened at 48,000 UTF-16 code units. Choose **Full chat** to see the rest. The reader checks for updates near the end of the chat every 2 to 7 seconds while a task runs and every 3.5 to 15 seconds if another window holds the chat. Checks pause while reading earlier messages or when the tab is hidden.
 
 The reader verifies account access on every request. It compares the current page against a short-lived, login-specific copy in memory. When the overlap matches, it sends only changes to the last two messages and new messages. A missing or expired copy, an older edit or a change in message order triggers a fresh page. The reader removes distant elements from the screen and limits the text held in memory. Use **Load newer messages** or **Latest** to return from a long scroll.
 
-The full app and other Codex windows share local history. Only one process can write to a given chat at a time. A direct link opens the reader when the gateway confirms another process holds the chat. Finish the task and close that chat in its original window. On your phone, choose **Open when free** to enter the original chat when the writer releases it. The reader checks that chat’s status while visible for up to ten minutes. Choose **Cancel wait** to stay in the reader. Check the last message before sending anything again.
-
-The separate Mac window tracks up to 64 recent local chats opened in the full web app. After the last full tab closes, the gateway waits at least 20 seconds before checking them one at a time. A disconnected tab gets up to five minutes to reconnect first. Opening a full tab pauses cleanup. Only idle chats still loaded in the original window for the current account qualify. The gateway defers cleanup for chats selected on the desktop or with queued messages, unfinished goals or background terminals.
-
-To release a chat sooner, close full web tabs, switch away from that chat in the separate window and choose **Release idle chat** at the end of the reader. The desktop may take a little longer to release the writer after it acknowledges the request. This action never deletes lock files or interrupts running tasks.
+The separate Mac window shares chat history with the everyday Codex app. Only one process can write to a chat at a time. Codex handles any conflicts in the chat. Closing a tab or reconnecting releases web resources and leaves desktop subscriptions under Codex control. In the optional reader, **Open when free** waits up to ten minutes for the other window to release the chat.
 
 ## Optional local precompression
 
