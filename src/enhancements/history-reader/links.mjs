@@ -7,7 +7,7 @@ export function localThread(row) {
   const data = row?.dataset;
   const id = data?.appActionSidebarThreadId?.replace(/^local:/,'');
   if (data?.appActionSidebarThreadHostId && data.appActionSidebarThreadHostId !== 'local') return;
-  if (isUsageId(id)) return id;
+  if (isUsageId(id)) return id.toLowerCase();
 }
 
 // 对已知被别处占用的行提供明确提示。只核对实际侧栏项目，优先检查交互中的会话，
@@ -61,8 +61,10 @@ export function readingLinks() {
         method:'POST', credentials:'same-origin', cache:'no-store', priority:'low',
         headers:{'Content-Type':'application/json'}, body:JSON.stringify({threadIds:[...ids]}),signal:current.signal
       });
-      const data = response.ok ? await response.json() : {};
-      if (request !== current || !enabled) return;
+      if (!response.ok) return;
+      const data = await response.json();
+      // 失败或过期的响应不能清除之前核实过的占用标记。
+      if (request !== current || !enabled || !Array.isArray(data?.threads)) return;
       checked = performance.now();
       checkedIds.clear();
       occupied.clear();
@@ -80,6 +82,12 @@ export function readingLinks() {
       }
     }
   }
+  function visible() {
+    if (!document.hidden && enabled) {
+      checked = -Infinity;
+      void check();
+    }
+  }
   function focus(event) {
     if (!event.target.closest?.(rowSelector + ',[aria-controls="app-shell-sidebar"],[data-app-shell-sidebar-trigger]')) return;
     const id = localThread(event.target.closest(rowSelector));
@@ -95,7 +103,8 @@ export function readingLinks() {
     if (inner && inner !== row && row.contains(inner)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    const url = '/oc/history#thread=' + id;
+    // 侧栏缓存只负责标记。点击时由直链重新检查，原窗口刚释放即可直接续写。
+    const url = '/c/' + id;
     // 当前页面有草稿时保留原标签页，避免只读导航打断正在编辑的内容。
     const editor = document.querySelector('[data-codex-composer-root] [contenteditable=true]');
     if (editor?.textContent?.trim() || editor?.querySelector('[contenteditable=false],img,video') ||
@@ -112,6 +121,8 @@ export function readingLinks() {
     checkedIds.clear();
     occupied.clear();
     reset();
+    document.removeEventListener('visibilitychange', visible);
+    document.removeEventListener('pointerdown', focus, true);
     document.removeEventListener('pointerover', focus, true);
     document.removeEventListener('focusin', focus, true);
     document.removeEventListener('click', navigate, true);
@@ -122,6 +133,8 @@ export function readingLinks() {
       if (next === enabled) return;
       if (!next) return dispose();
       enabled = true;
+      document.addEventListener('visibilitychange', visible);
+      document.addEventListener('pointerdown', focus, true);
       document.addEventListener('pointerover', focus, true);
       document.addEventListener('focusin', focus, true);
       document.addEventListener('click', navigate, true);
