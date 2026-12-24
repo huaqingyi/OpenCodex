@@ -51,7 +51,12 @@ pub(super) fn json_response(status: u16, value: Value) -> Response {
 pub(super) fn error_response(status: u16, message: &str) -> Response {
     json_response(status, json!({"error":message}))
 }
-fn gateway_page(g: &Gateway, locale: Locale, template: &str, labels: &[(&str, &str)]) -> Response {
+pub(super) fn gateway_page(
+    g: &Gateway,
+    locale: Locale,
+    template: &str,
+    labels: &[(&str, &str)],
+) -> Response {
     let localized = labels.iter().fold(
         template.replace("{{LANG}}", locale.tag()),
         |html, &(token, label)| html.replace(token, label),
@@ -133,6 +138,7 @@ async fn dispatch(
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     });
+    let previews = path == "/oc/previews" && !g.instance.private_access.previews.is_empty();
     let entry = conversation.is_some() || path == "/" || path == "/index.html";
     let resource = request
         .uri()
@@ -208,7 +214,7 @@ async fn dispatch(
         });
     }
     let Some(session) = g.session(&headers).await else {
-        return Ok(if method == "GET" && entry {
+        return Ok(if method == "GET" && (entry || previews) {
             gateway_page(
                 &g,
                 locale,
@@ -233,6 +239,9 @@ async fn dispatch(
             error_response(401, locale.text("gateway.auth.errors.sessionExpired"))
         });
     };
+    if previews && method == "GET" {
+        return Ok(super::preview::listing(&g, locale).await);
+    }
     if path == "/oc/preview" && method == "POST" {
         return super::preview::issue(&g, &session, request, locale).await;
     }

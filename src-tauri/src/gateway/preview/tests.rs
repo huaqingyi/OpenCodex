@@ -99,6 +99,31 @@ async fn private_proxy_round_trip() {
         .split(';')
         .next()
         .unwrap();
+    // 快速入口必须先认证，不能在 URL 里选择任意服务或生成授权。
+    let listing = format!("{api}/oc/previews?port=80");
+    let anonymous = client
+        .get(&listing)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(anonymous.contains("id=\"login\""));
+    assert!(!anonymous.contains(&format!("localhost:{target}")));
+    let signed_in = client
+        .get(&listing)
+        .header("cookie", credential)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signed_in.status(), 200);
+    assert_eq!(signed_in.headers()["cache-control"], "no-store");
+    let html = signed_in.text().await.unwrap();
+    assert!(html.contains(&format!("localhost:{target}")));
+    assert!(!html.contains("localhost:80<"));
+    assert!(!html.contains("name=\"ticket\""));
+    assert!(!html.contains("bootstrap.js"));
     let request = |data: String| {
         client
             .post(format!("{api}/oc/preview"))

@@ -51,6 +51,7 @@ On the server, check that `curl -fsS http://127.0.0.1:29448/oc/health` returns `
 
 ## Use and troubleshoot
 
+- Bookmark `https://codex.example.com/oc/previews` for a lightweight project picker. It requires sign-in and opens only the configured project roots, without fetching the desktop app or chat history.
 - Tap a linked local file in a mobile chat and choose **Preview** or **Download**. In a desktop browser, use the file menu. Common images, media with seeking, self-contained HTML, Markdown and source text are supported. If a five-minute file ticket expires, reopen the link from chat.
 - Offline HTML runs in a sandbox with embedded resources. For a project that needs other files or APIs, run the trusted development server and tap a chat link such as `http://localhost:5173/`. The proxy preserves paths, query strings and fragments. Use relative URLs and the current host for WebSockets. Hardcoded loopback URLs inside the app still refer to the phone.
 - Each preview uses a single-use, 30-second handoff. The development server receives no gateway password, cookies or Authorization header. Apps that require those headers or external redirects may not work. Signing out revokes previews for that device. Disabling **Local web previews** revokes all preview grants for the instance.

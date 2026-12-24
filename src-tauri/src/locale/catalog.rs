@@ -112,6 +112,22 @@ pub(super) fn lookup(id: &str) -> Option<[&'static str; 2]> {
             "增强开关无效",
             "Invalid enhancement setting",
         ],
+        "gateway.preview.title" => [
+            "本机网页预览",
+            "Local web previews",
+        ],
+        "gateway.preview.detail" => [
+            "选择电脑上正在运行的项目。",
+            "Choose a project running on your computer.",
+        ],
+        "gateway.preview.open" => [
+            "打开",
+            "Open",
+        ],
+        "gateway.preview.chats" => [
+            "打开 Codex 会话",
+            "Open Codex chats",
+        ],
         "gateway.preview.denied" => [
             "请从已登录的 OpenCodex 会话中重新打开预览。",
             "Open this preview again from a signed-in OpenCodex session."

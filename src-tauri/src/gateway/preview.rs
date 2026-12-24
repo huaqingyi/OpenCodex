@@ -95,6 +95,37 @@ fn safe_path(path: &str) -> bool {
         && path.bytes().all(|b| b.is_ascii_graphic())
 }
 
+// 快速入口只展示已经配置的端口。登录后仍要本人点按，沿用聊天内的一次性授权。
+pub(super) async fn listing(g: &Gateway, locale: Locale) -> Response {
+    if g.settings.read().await["enhancements"]["privatePreview"] != true {
+        return error_response(403, locale.text("gateway.preview.denied"));
+    }
+    let mut rows = String::new();
+    for p in &g.instance.private_access.previews {
+        let port = p.target;
+        let label = locale.text("gateway.preview.open");
+        rows.push_str(&format!(
+            r#"<form action="/oc/preview" method="post"><input type="hidden" name="port" value="{port}"><input type="hidden" name="path" value="/"><button type="submit"><span>localhost:{port}</span><strong>{label} ↗</strong></button></form>"#
+        ));
+    }
+    let mut page = super::http::gateway_page(
+        g,
+        locale,
+        include_str!("../../../gateway/pages/previews.html"),
+        &[
+            ("{{TITLE}}", locale.text("gateway.preview.title")),
+            ("{{DETAIL}}", locale.text("gateway.preview.detail")),
+            ("{{CHATS}}", locale.text("gateway.preview.chats")),
+            ("{{ROWS}}", &rows),
+        ],
+    );
+    // 浏览器跨站换票只需 Origin。列表没有脚本，也不接受 URL 中的目标参数。
+    let h = page.headers_mut();
+    h.insert("referrer-policy", "strict-origin".parse().unwrap());
+    h.insert("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'".parse().unwrap());
+    page
+}
+
 pub(super) async fn issue(
     g: &Gateway,
     session: &Session,

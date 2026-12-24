@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="{{LANG}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>OpenCodex | {{TITLE}}</title>
+<link rel="icon" type="image/png" href="/oc/brand.png">
+<style>
+/* 与认证页共用配色，独立入口不加载桌面运行时。 */
+:root{color-scheme:light;--bg:#f7f7f8;--surface:#fff;--text:#202123;--muted:#6b6d75;--line:#e1e1e5;--accent:#14785f}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#17181b;--surface:#222428;--text:#e8e9ed;--muted:#b6b9c5;--line:#3c3d43;--accent:#66d3b0}}
+*{box-sizing:border-box}
+body{margin:0;padding:24px 20px;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:var(--bg);color:var(--text);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{width:min(100%,412px);min-width:0}
+header{display:flex;align-items:center;gap:10px;margin-bottom:22px}
+header img{border-radius:8px}
+header span{margin-left:auto;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+section{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:22px}
+h1{font-size:21px;line-height:1.35;letter-spacing:-.4px;margin:0 0 6px;font-weight:600}
+p{font-size:14px;color:var(--muted);margin:0 0 20px}
+button,a{min-height:48px;cursor:pointer;display:flex;align-items:center;color:var(--accent);font:inherit}
+button{justify-content:space-between;gap:12px;width:100%;text-align:left;border:0;border-top:1px solid var(--line);background:none;padding:15px 2px}
+button span{font-family:ui-monospace,monospace;overflow-wrap:anywhere;color:var(--text)}
+button strong{font-weight:500;flex-shrink:0}
+button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+a{justify-content:center;margin-top:8px;text-decoration:none}
+</style>
+</head>
+<body>
+<main>
+<header><img src="/oc/brand.png" alt="" width="32" height="32"><b>OpenCodex</b><span>{{INSTANCE_NAME}}</span></header>
+<section aria-labelledby="preview-title">
+<h1 id="preview-title">{{TITLE}}</h1>
+<p>{{DETAIL}}</p>
+{{ROWS}}
+</section>
+<a href="/">{{CHATS}}</a>
+</main>
+</body>
+</html>
