@@ -180,15 +180,12 @@ impl Attachment {
         cdp.call("Debugger.enable", json!({})).await?;
         let scripts = std::mem::take(&mut *cdp.scripts.lock().await);
         let mut wrappers = vec![];
-        for script in scripts
-            .iter()
-            .filter(|x| x["executionContextId"] == isolated)
+        for (_, script_id) in scripts
+            .into_iter()
+            .filter(|(context, _)| *context == isolated)
         {
             let s = cdp
-                .call(
-                    "Debugger.getScriptSource",
-                    json!({"scriptId":script["scriptId"]}),
-                )
+                .call("Debugger.getScriptSource", json!({"scriptId":script_id}))
                 .await?;
             if let Some(w) = wrapper(s["scriptSource"].as_str().unwrap_or("")) {
                 wrappers.push(w)
