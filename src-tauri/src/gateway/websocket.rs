@@ -22,8 +22,49 @@ use uuid::Uuid;
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 const GZIP_THRESHOLD: usize = 1024;
 
+// 桌面 HTTP 流把文本装在 Uint8Array 中。仅在当前连接支持时，还原为可无损往返
+// 的 UTF-8 再压缩。只检查端口图的字节节点，绝不改写业务字符串、引用或偏移量。
+fn text_buffers(source: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    if source.len() < 8192 || !source.contains(r#"["bytes",""#) {
+        return None;
+    }
+    let mut packet = serde_json::from_str::<Value>(source).ok()?;
+    if packet["op"] != "frame" || packet["value"]["op"] != "port" {
+        return None;
+    }
+    let table = packet["value"]["body"]["table"].as_array_mut()?;
+    let mut changed = false;
+    for record in table {
+        let Some(fields) = record.as_array_mut() else {
+            continue;
+        };
+        if fields.len() != 2 || fields[0] != "bytes" {
+            continue;
+        }
+        let Some(raw) = fields[1].as_str().filter(|s| s.len() > 4096) else {
+            continue;
+        };
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(raw) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        fields[0] = json!("utf8");
+        fields[1] = Value::String(text);
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    serde_json::to_vec(&packet)
+        .ok()
+        .filter(|b| b.len() <= MAX_MESSAGE && b.len() <= source.len())
+}
+
 // 历史队列保留原始 JSON，只有写出时才按本次连接的能力编码
-async fn encode(message: Message) -> Message {
+async fn encode(message: Message, utf8: bool) -> Message {
     let Message::Text(ref text) = message else {
         return message;
     };
@@ -31,8 +72,16 @@ async fn encode(message: Message) -> Message {
         return message;
     }
     let source = text.clone();
-    match tokio::task::spawn_blocking(move || crate::encoding::gzip_if_smaller(source.as_bytes()))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        let converted = if utf8 { text_buffers(&source) } else { None };
+        let data = converted.as_deref().unwrap_or_else(|| source.as_bytes());
+        if data.len() >= 32768 {
+            crate::encoding::gzip_balanced(data)
+        } else {
+            crate::encoding::gzip_if_smaller(data)
+        }
+    })
+    .await
     {
         Ok(Some(bytes)) => Message::Binary(bytes),
         _ => message,
@@ -107,11 +156,12 @@ pub(super) async fn ws(
         );
     }
     let client_address = g.client_address(&headers, address);
+    let utf8 = params.get("textBytes").is_some_and(|v| v == "1");
     // 单帧和完整消息共用上限，避免未分片的大消息被默认的 16 MiB 帧限制拒绝
     upgrade
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| connected(g, id, session, socket, client_address, resume))
+        .on_upgrade(move |socket| connected(g, id, session, socket, client_address, resume, utf8))
         .into_response()
 }
 async fn connected(
@@ -121,6 +171,7 @@ async fn connected(
     socket: WebSocket,
     address: String,
     resume: Option<Resume>,
+    utf8: bool,
 ) {
     let gzip = resume.as_ref().is_some_and(|r| r.gzip);
     let runtime = resume.as_ref().map(|resume| resume.runtime.clone());
@@ -161,7 +212,7 @@ async fn connected(
                 let Some(out) = out else { break };
                 let closing = matches!(out, Message::Close(_));
                 if let Message::Close(Some(frame)) = &out { finished = frame.code == 4001; }
-                let out = if gzip { encode(out).await } else { out };
+                let out = if gzip { encode(out, utf8).await } else { out };
                 if sink.send(out).await.is_err() || closing { break; }
             }
             incoming = stream.next() => {
@@ -212,8 +263,8 @@ async fn connected(
                     Some("ui-result") => {
                         if !g.fixture { let _ = g.attachment.answer(frame, runtime.as_deref()).await; }
                     }
-                    Some("ipc") | Some("port") => {
-                        let asynchronous = frame["method"] == "invoke";
+                    Some("ipc") | Some("port") | Some("ports") | Some("scopes") => {
+                        let asynchronous = frame["op"] == "ipc" && frame["method"] == "invoke";
                         let pending = forward(g.clone(), id.clone(), generation, runtime.clone(), frame);
                         if asynchronous { requests.spawn(pending); }
                         else { pending.await; }
@@ -249,7 +300,8 @@ async fn forward(
     frame: Value,
 ) {
     let request_id = frame["id"].clone();
-    let ipc = frame["op"] == "ipc";
+    // 状态批次共用一个关联编号，客户端按原序分发各条回执。
+    let ipc = frame["op"] == "ipc" || frame["op"] == "scopes";
     let result = g.native_at(frame, runtime.as_deref()).await;
     if ipc {
         let reply = match result {
@@ -267,12 +319,41 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn text_buffers_round_trip_and_preserve_binary_nodes_and_replay() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let text = "\u{feff}中文💡\r\n".repeat(1600);
+        let binary = STANDARD.encode([255u8; 5000]);
+        let wire = json!({"op":"frame","seq":3,"value":{"op":"port","body":{"table":[
+            ["bytes",STANDARD.encode(&text)],["bytes",binary],["view","Uint8Array",{"node":0},3,7]
+        ]}}})
+        .to_string();
+        for supports in [false, true] {
+            let Message::Binary(bytes) = encode(Message::Text(wire.clone().into()), supports).await
+            else {
+                panic!()
+            };
+            let decoded = decode(&bytes, MAX_MESSAGE).unwrap();
+            if !supports {
+                assert_eq!(decoded, wire);
+                continue;
+            }
+            let result: Value = serde_json::from_str(&decoded).unwrap();
+            let table = &result["value"]["body"]["table"];
+            assert_eq!(table[0], json!(["utf8", text]));
+            assert_eq!(table[1], json!(["bytes", binary]));
+            assert_eq!(table[2][3], 3);
+            assert_eq!(result["seq"], 3);
+        }
+        assert!(text_buffers(&wire.replace("\"port\"", "\"event\"")).is_none());
+    }
+
+    #[tokio::test]
     async fn gzip_requires_savings_and_checks_stream_boundaries() {
         let small = Message::Text("a".repeat(GZIP_THRESHOLD - 1).into());
-        assert!(matches!(encode(small).await, Message::Text(_)));
+        assert!(matches!(encode(small, true).await, Message::Text(_)));
         assert!(crate::encoding::gzip_if_smaller(b"abc").is_none());
         let text = "会话记录".repeat(512);
-        let Message::Binary(data) = encode(Message::Text(text.clone().into())).await else {
+        let Message::Binary(data) = encode(Message::Text(text.clone().into()), false).await else {
             panic!("expected gzip");
         };
         assert_eq!(decode(&data, text.len()).unwrap(), text);

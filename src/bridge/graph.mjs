@@ -1,6 +1,21 @@
 // 两端使用相同的对象表编码；端口身份由各连接自己的注册表管理。
 export function createGraphCodec(portId, portForId) {
   const viewNames = new Set(['DataView','Uint8Array','Uint8ClampedArray','Int8Array','Uint16Array','Int16Array','Uint32Array','Int32Array','Float32Array','Float64Array','BigInt64Array','BigUint64Array']);
+  // 优先调用浏览器原生实现。旧版 WebKit 逐字节解码，避免 Array.from 创建中间数组。
+  function encodeBytes(buffer) {
+    const bytes = new Uint8Array(buffer);
+    if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
+    let text = '';
+    for (let offset = 0; offset < bytes.length; offset += 8192)
+      text += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+    return btoa(text);
+  }
+  function decodeBytes(data) {
+    if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(data).buffer;
+    const text = atob(data), bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+    return bytes.buffer;
+  }
   function pack(input) {
     const table = [], seen = new Map();
     const add = value => {
@@ -14,9 +29,7 @@ export function createGraphCodec(portId, portForId) {
       let record;
       if (typeof MessagePort !== 'undefined' && value instanceof MessagePort) record = ['port', portId(value)];
       else if (value instanceof ArrayBuffer) {
-        const bytes = new Uint8Array(value); let text = '';
-        for (let offset = 0; offset < bytes.length; offset += 8192) text += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
-        record = ['bytes', btoa(text)];
+        record = ['bytes', encodeBytes(value)];
       // Electron 的结构化克隆会把 Node Buffer 作为 Uint8Array 传递。
       } else if (ArrayBuffer.isView(value)) record = ['view', value.constructor.name === 'Buffer' ? 'Uint8Array' : value.constructor.name, add(value.buffer), value.byteOffset, value instanceof DataView ? value.byteLength : value.length];
       else if (value instanceof Map) record = ['map', [...value].map(([key, item]) => [add(key), add(item)])];
@@ -43,7 +56,9 @@ export function createGraphCodec(portId, portForId) {
       const [type, ...data] = packet.table[id]; let result;
       switch (type) {
         case 'port': result = portForId(data[0]); break;
-        case 'bytes': result = Uint8Array.from(atob(data[0]), char => char.charCodeAt(0)).buffer; break;
+        case 'bytes': result = decodeBytes(data[0]); break;
+        // 只有网关验证过完整 UTF-8 的二进制节点才会采用此传输表示。
+        case 'utf8': result = new TextEncoder().encode(data[0]).buffer; break;
         case 'view': if (!viewNames.has(data[0])) throw Error('不支持的二进制视图'); result = new globalThis[data[0]](get(data[1]), data[2], data[3]); break;
         case 'map': result = new Map(); break;
         case 'set': result = new Set(); break;

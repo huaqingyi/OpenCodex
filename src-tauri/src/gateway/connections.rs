@@ -326,7 +326,7 @@ impl Gateway {
             claims.remove(id);
             used.insert(id.into(), session.expires + 120);
             if let Some(recovery) = &peer.recovery {
-                let mut ready = json!({"op":"session","generation":recovery.generation,"ack":recovery.received,"probe":true});
+                let mut ready = json!({"op":"session","generation":recovery.generation,"ack":recovery.received,"probe":true,"portBatch":true,"scopeBatch":true});
                 if gzip {
                     ready["codec"] = json!("gzip1");
                 }

@@ -60,6 +60,26 @@ test('通用 IPC 透传、同号端口隔离及本地事件保留', async () => 
         channel: 'codex_desktop:connect-app-host',
         body: wire.pack([null, [channel.port1]])
       });
+    // 批次只在所属客户端的端口空间内处理，跳过过期端口和非端口调用。
+    const posted = [], other = [];
+    connections[0].port.onmessage = event => posted.push(event.data);
+    connections[1].port.onmessage = event => other.push(event.data);
+    const portItem = value => ({ op:'port', key:'same-port', body:wire.pack(value) });
+    await context.__ocRenderer.receive({ client:'a', op:'ports', items:[
+      portItem(1), { ...portItem(2), key:'expired' }, { op:'release', client:'b' }, { ...portItem(3), client:'b' }
+    ] });
+    await assert.rejects(context.__ocRenderer.receive({client:'a',op:'ports',items:Array(65).fill(portItem(0))}));
+    const scopes = [];
+    ipc.send = (channel, value) => {
+      if (value === 2) throw Error('scope error');
+      scopes.push([channel, value]);
+    };
+    const reports = await context.__ocRenderer.receive({
+      client:'a', op:'scopes', items:[1,2,3].map(n => wire.pack([n]))
+    });
+    assert.deepEqual(wire.unpack(reports), [null, 'scope error', null]);
+    assert.deepEqual(scopes, [['sentry-ipc.scope',1], ['sentry-ipc.scope',3]]);
+    await assert.rejects(context.__ocRenderer.receive({client:'a',op:'scopes',items:Array(65).fill(null)}));
     connections[0].port.postMessage('a-only');
     connections[1].port.postMessage('b-only');
     await new Promise((r) => setTimeout(r, 30));
@@ -73,6 +93,8 @@ test('通用 IPC 透传、同号端口隔离及本地事件保留', async () => 
         ['b', 'b-only']
       ]
     );
+    assert.deepEqual(posted, [1, 3]);
+    assert.deepEqual(other, []);
     const result = await context.__ocRenderer.receive({
       client: 'a',
       op: 'ipc',

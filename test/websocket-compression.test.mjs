@@ -41,16 +41,17 @@ async function browser(t, overrides = {}) {
       this.onclose({ code });
     }
     deliver(data) { this.onmessage({ data }); }
-    handshake(codec, probe) {
+    handshake(codec, probe, portBatch, scopeBatch) {
       this.onopen();
-      this.deliver(JSON.stringify({ op: 'session', generation: 'first', ack: 0, codec, probe }));
+      this.deliver(JSON.stringify({ op: 'session', generation: 'first', ack: 0, codec, probe, portBatch, scopeBatch }));
     }
   }
   const { module, context } = await loadModule('../../src/browser/session.mjs', {
     WebSocket: Socket, location: new URL('http://localhost/'), setTimeout, clearTimeout,
     Blob, Response, CompressionStream, DecompressionStream, TextDecoder, URLSearchParams, ...overrides
   });
-  const session = module.createSession('web', null, { connected() {} });
+  let sequence = 0;
+  const session = module.createSession('web', () => ++sequence, { connected() {} });
   // 正式网页的 fault 只展示提示，不会抛异常触发重连
   const faults = [];
   session.listen(async value => received.push(value), message => faults.push(message), code => disconnected.push(code));
@@ -377,4 +378,71 @@ test('切回手机时无响应会恢复原会话，只补发未确认消息，�
   assert.deepEqual(page.socket.frames.map(v => JSON.parse(v)), [{ value: 'pending', seq: 2, ack: 1 }]);
   assert.deepEqual(page.received, ['first']);
   assert.deepEqual(page.disconnected, [4000]);
+});
+
+test('连续端口帧合并交付，遇到 IPC 先按序发送，重连不重放已确认批次', async t => {
+  const page = await browser(t);
+  const { session, socket } = page;
+  socket.handshake(undefined, false, true);
+  const frame = n => ({ op: 'port', key: 'a', body: n });
+  session.send(frame(1));
+  session.send(frame(2));
+  session.send({ op: 'ipc', channel: 'barrier' });
+  const sent = socket.frames.map(JSON.parse);
+  assert.deepEqual(sent.map(f => f.op), ['ports', 'ipc']);
+  assert.deepEqual(sent[0].items, [frame(1), frame(2)]);
+  socket.deliver(JSON.stringify({op:'ack', ack:1}));
+  session.send(frame(3));
+  session.interrupt();
+  session.connect();
+  page.socket.handshake(undefined, false, true);
+  assert.deepEqual(page.socket.frames.map(data => JSON.parse(data).seq), [2, 3]);
+  session.send(frame(4));
+  session.send(frame(5));
+  session.close();
+  assert.deepEqual(JSON.parse(page.socket.frames.at(-1)).items, [frame(4), frame(5)]);
+});
+
+test('旧网关沿用单条端口消息，支持批次时按上限拆分', async t => {
+  const legacy = await browser(t);
+  legacy.socket.handshake();
+  const frame = {op:'port', key:'a', body:1};
+  legacy.session.send(frame);
+  legacy.session.send(frame);
+  assert.deepEqual(legacy.socket.frames.map(s => JSON.parse(s).op), ['port', 'port']);
+  const page = await browser(t);
+  page.socket.handshake(undefined, false, true);
+  for (let i=0;i<65;i++) page.session.send(frame);
+  await until(() => page.socket.frames.length === 2);
+  assert.equal(JSON.parse(page.socket.frames[0]).items.length, 64);
+  assert.equal(JSON.parse(page.socket.frames[1]).op, 'port');
+});
+
+test('相邻状态通知保留单项失败和交错的端口顺序，换代时拒绝整批未完成调用', async t => {
+  const { session, socket } = await browser(t);
+  const scope = n => session.request({ op:'ipc', method:'send', channel:'sentry-ipc.scope', body:n });
+  socket.handshake(undefined, false, true, true);
+  const a = scope(1), b = assert.rejects(scope(2), /scope failed/);
+  session.send({ op:'port', key:'a', body:3 });
+  const c = scope(4);
+  session.send({ op:'route' });
+  const wire = socket.frames.map(JSON.parse);
+  assert.deepEqual(wire.map(f => f.op), ['scopes', 'port', 'ipc', 'route']);
+  assert.deepEqual(wire[0].items, [1,2]);
+  session.reply({ id:wire[0].id, value:[null,'scope failed'] }, value => value);
+  session.reply({ id:wire[2].id }, () => undefined);
+  await Promise.all([a,b,c]);
+  const pending = [scope(5),scope(6)].map(p => assert.rejects(p, /连接会话已断开/));
+  session.close();
+  await Promise.all(pending);
+});
+
+test('未协商状态通知批次的旧网关继续逐条收取请求', async t => {
+  const { session, socket } = await browser(t);
+  socket.handshake(undefined, false, true);
+  const scope = {op:'ipc', method:'send', channel:'sentry-ipc.scope', body:1};
+  const pending = [session.request(scope), session.request(scope)];
+  assert.deepEqual(socket.frames.map(v => JSON.parse(v).op), ['ipc','ipc']);
+  for (const v of socket.frames) session.reply(JSON.parse(v), () => undefined);
+  await Promise.all(pending);
 });

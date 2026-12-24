@@ -28,11 +28,39 @@ export function mountRenderer(ipc, codecFactory, marker) {
       return remoteEnds.get(key);
     }
     const codec = codecFactory(register, lookup);
+    function post(frame) {
+      const port = nativePorts.get(frame.key);
+      if (!port) throw Error('未知网页端口');
+      port.postMessage(codec.unpack(frame.body), (frame.transfers || []).map(lookup));
+    }
     return {
       emit(channel, args, transfers = []) { notify(id, { op: 'event', channel, body: codec.pack(args), transfers: transfers.map(register) }); },
       async accept(frame) {
         if (ended) throw Error('网页连接已结束');
-        if (frame.op === 'port') { const port = nativePorts.get(frame.key); if (!port) throw Error('未知网页端口'); port.postMessage(codec.unpack(frame.body), (frame.transfers || []).map(lookup)); return; }
+        // 同一客户端的相邻端口帧共享一次桌面调用，仍逐一交给原始端口。禁止嵌套 IPC 或切换客户端。
+        if (frame.op === 'ports') {
+          if (!Array.isArray(frame.items) || frame.items.length > 64) throw Error('无效的端口批次');
+          for (const item of frame.items) {
+            if (item?.op !== 'port') continue;
+            try { post(item); } catch { /* 已释放的端口不影响其他端口的消息。 */ }
+          }
+          return;
+        }
+        if (frame.op === 'port') return post(frame);
+        // 批次只接受固定的单向通道。逐条保留次序与失败位置，不接受内嵌方法、频道和客户端。
+        if (frame.op === 'scopes') {
+          if (!Array.isArray(frame.items) || !frame.items.length || frame.items.length > 64)
+            throw Error('无效的状态通知批次');
+          const results = frame.items.map(body => {
+            try {
+              ipc.send('sentry-ipc.scope', ...codec.unpack(body));
+              return null;
+            } catch (error) {
+              return error?.message || '状态通知发送失败';
+            }
+          });
+          return codec.pack(results);
+        }
         const args = codec.unpack(frame.body);
         if (frame.channel === 'codex_desktop:connect-app-host' && frame.method === 'postMessage') {
           // 同一端口只转交一次。重放挂载请求时保留原 RPC 连接，新端口仍可正常接管。
@@ -72,6 +100,13 @@ export function mountRenderer(ipc, codecFactory, marker) {
   };
   const runtime = {
     owner: marker,
+    // 仅预读无切换参数、无端口的启动信息，逐页获取，不创建额外网页身份。
+    bootstrap() {
+      if (!live) return;
+      const noPorts = () => { throw Error('启动信息包含端口'); };
+      const value = ipc.sendSync('codex_desktop:get-preload-bootstrap-info', false);
+      if (value && typeof value === 'object') return codecFactory(noPorts, noPorts).pack(value);
+    },
     async receive(frame) {
       if (frame.op === 'release') { clients.get(frame.client)?.dispose(); clients.delete(frame.client); return; }
       if (!live) throw Error('本机接入租约已失效');

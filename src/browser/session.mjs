@@ -25,7 +25,56 @@ export function createSession(id, next, recovery) {
   };
   let write, flush, monitor;
   let offerGzip = recovery && supportsGzip() && new URLSearchParams(location.search).get('oc_plain') !== '1';
+  // 只合并同类相邻消息。普通 IPC、不同类型、断开和卸载都是必须先交付的边界。
+  let portBatch = false, scopeBatch = false, timer, items = [], size = 0;
+  function flushBatch() {
+    if (!items.length) return;
+    clearTimeout(timer);
+    const batch = items;
+    items = [];
+    size = 0;
+    if (batch.length === 1) return submit(batch[0]);
+    if (batch[0].op === 'port') return submit({ op: 'ports', items: batch });
+    // 桌面仍逐条接收状态通知，按下标还原每次调用的成功、异常和会话替换。
+    const id = batch[0].id;
+    const requests = batch.map(item => {
+      const request = pending.get(item.id);
+      pending.delete(item.id);
+      return request;
+    });
+    pending.set(id, {
+      resolve(errors) {
+        if (!Array.isArray(errors) || errors.length !== requests.length) {
+          for (const request of requests) request.reject(Error(t('browser.connection.disconnected')));
+          return;
+        }
+        requests.forEach((request, i) => errors[i] == null
+          ? request.resolve() : request.reject(Error(errors[i])));
+      },
+      reject(error) { for (const request of requests) request.reject(error); }
+    });
+    submit({ op: 'scopes', id, items: batch.map(item => item.body) });
+  }
   function send(frame) {
+    const scope = scopeBatch && frame.op === 'ipc' && frame.method === 'send' &&
+      frame.channel === 'sentry-ipc.scope' && pending.has(frame.id);
+    if (!closed && ((portBatch && frame.op === 'port') || scope)) {
+      if (items.length && items[0].op !== frame.op) flushBatch();
+      // 按序列化长度限制批次；大帧单独发送，保留原来的消息大小上限。
+      const length = JSON.stringify(frame).length;
+      if (length + size > 65536) flushBatch();
+      if (length < 65536) {
+        if (!items.length) timer = setTimeout(flushBatch, 3);
+        items.push(frame);
+        size += length;
+        if (items.length === 64) flushBatch();
+        return;
+      }
+    }
+    flushBatch();
+    submit(frame);
+  }
+  function submit(frame) {
     if (closed || (!recovery && (!socket || socket.readyState >= 2))) throw Error(t('browser.connection.disconnected'));
     if (!recovery && online) {
       socket.send(JSON.stringify(frame));
@@ -48,6 +97,8 @@ export function createSession(id, next, recovery) {
     socket = undefined;
     write = flush = undefined;
     online = false;
+    flushBatch();
+    portBatch = scopeBatch = false;
     if (connectTimer !== undefined) clearTimeout(connectTimer);
     if (ackTimer !== undefined) clearTimeout(ackTimer);
     connectTimer = ackTimer = undefined;
@@ -63,7 +114,11 @@ export function createSession(id, next, recovery) {
     let query = 'client=' + encodeURIComponent(id);
     if (recovery) {
       query += '&resume=' + received;
-      if (offerGzip) query += '&codec=gzip1';
+      if (offerGzip) {
+        query += '&codec=gzip1';
+        // 仅声明本次连接具备 UTF-8 还原能力。恢复重放仍从网关原始帧重新编码。
+        if (typeof TextEncoder === 'function') query += '&textBytes=1';
+      }
       if (generation) query += '&generation=' + encodeURIComponent(generation);
     }
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -132,6 +187,8 @@ export function createSession(id, next, recovery) {
           clearTimeout(connectTimer);
           if (reset || (generation && generation !== packet.generation)) replaceSession();
           gzip = offerGzip && Object.hasOwn(packet, 'codec') && packet.codec === 'gzip1';
+          portBatch = Object.hasOwn(packet, 'portBatch') && packet.portBatch === true;
+          scopeBatch = Object.hasOwn(packet, 'scopeBatch') && packet.scopeBatch === true;
           generation = packet.generation;
           acknowledge(packet.ack);
           online = true;
@@ -229,6 +286,7 @@ export function createSession(id, next, recovery) {
     },
     close() {
       if (closed) return;
+      flushBatch();
       closed = true;
       monitor?.dispose();
       monitor = undefined;
