@@ -294,6 +294,79 @@ mod integration {
         running.stop().await;
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
+    // 阅读页使用独立 HTTP 认证，无需创建具备写入能力的网页连接。
+    #[tokio::test]
+    async fn history_requires_auth_origin_and_enabled_feature() {
+        let (root, _, running, base) = setup().await;
+        let http = reqwest::Client::new();
+        let url = format!("{base}/oc/history");
+        let read = format!("{url}/read");
+        let page = http.get(&url).send().await.unwrap().text().await.unwrap();
+        assert!(page.contains("id=\"login\""));
+        assert!(!page.contains("history.js"));
+        assert_eq!(
+            http.get(format!("{url}.js")).send().await.unwrap().status(),
+            401
+        );
+        assert_eq!(
+            http.post(&read)
+                .header("origin", &base)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        let cookie = login(&base).await;
+        let get_page = || http.get(&url).header("cookie", &cookie);
+        let post = || http.post(&read).header("cookie", &cookie);
+        let page = get_page().send().await.unwrap();
+        assert_eq!(page.headers()["cache-control"], "no-store");
+        assert!(page.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'none'"));
+        let html = page.text().await.unwrap();
+        assert!(html.contains("/oc/history.js") && !html.contains("{{"));
+        assert_eq!(post().json(&json!({})).send().await.unwrap().status(), 403);
+        assert_eq!(
+            post()
+                .header("origin", &base)
+                .json(&json!({"port":1}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        // 测试实例没有附着真实桌面，返回明确的暂不可用提示。
+        assert_eq!(
+            post()
+                .header("origin", &base)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            503
+        );
+        running.gateway.settings.write().await["enhancements"]["historyReader"] = json!(false);
+        assert_eq!(get_page().send().await.unwrap().status(), 403);
+        assert_eq!(
+            post()
+                .header("origin", &base)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert!(running.gateway.received.lock().await.is_empty());
+        running.stop().await;
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
     #[tokio::test]
     async fn auth_files_logout_and_instance_switch() {
         let (root, config, running, base) = setup().await;

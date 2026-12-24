@@ -214,31 +214,40 @@ async fn dispatch(
         });
     }
     let Some(session) = g.session(&headers).await else {
-        return Ok(if method == "GET" && (entry || previews) {
-            gateway_page(
-                &g,
-                locale,
-                include_str!("../../../gateway/pages/login.html"),
-                &[
-                    ("{{ACCESS}}", locale.text("gateway.auth.page.title")),
-                    ("{{PASSWORD}}", locale.text("gateway.auth.page.password")),
-                    (
-                        "{{PASSWORD_PROMPT}}",
-                        locale.text("gateway.auth.page.passwordPrompt"),
-                    ),
-                    ("{{CONNECT}}", locale.text("gateway.auth.page.connect")),
-                    ("{{SIGNING_IN}}", locale.text("gateway.auth.page.signingIn")),
-                    (
-                        "{{SIGN_IN_FAILED}}",
-                        locale.text("gateway.auth.page.signInFailed"),
-                    ),
-                    ("{{FOOTNOTE}}", locale.text("gateway.auth.page.footnote")),
-                ],
-            )
-        } else {
-            error_response(401, locale.text("gateway.auth.errors.sessionExpired"))
-        });
+        return Ok(
+            if method == "GET" && (entry || previews || path == "/oc/history") {
+                gateway_page(
+                    &g,
+                    locale,
+                    include_str!("../../../gateway/pages/login.html"),
+                    &[
+                        ("{{ACCESS}}", locale.text("gateway.auth.page.title")),
+                        ("{{PASSWORD}}", locale.text("gateway.auth.page.password")),
+                        (
+                            "{{PASSWORD_PROMPT}}",
+                            locale.text("gateway.auth.page.passwordPrompt"),
+                        ),
+                        ("{{CONNECT}}", locale.text("gateway.auth.page.connect")),
+                        ("{{SIGNING_IN}}", locale.text("gateway.auth.page.signingIn")),
+                        (
+                            "{{SIGN_IN_FAILED}}",
+                            locale.text("gateway.auth.page.signInFailed"),
+                        ),
+                        ("{{FOOTNOTE}}", locale.text("gateway.auth.page.footnote")),
+                    ],
+                )
+            } else {
+                error_response(401, locale.text("gateway.auth.errors.sessionExpired"))
+            },
+        );
     };
+    // 只读入口也要求有效的当前实例会话，沿用所有 POST 的来源检查。
+    if matches!(
+        path.as_str(),
+        "/oc/history" | "/oc/history.js" | "/oc/history/read"
+    ) {
+        return Ok(super::history::serve(&g, request, locale).await);
+    }
     if previews && method == "GET" {
         return Ok(super::preview::listing(&g, locale).await);
     }

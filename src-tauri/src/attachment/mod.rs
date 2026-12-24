@@ -103,6 +103,16 @@ impl Attachment {
             .eval("globalThis.__ocEnhancements.listModels()".into(), live.main)
             .await
     }
+    // 历史与实时聊天复用已连接的桌面账号。只向宿主提交已验证的分页条件。
+    pub async fn read_history(&self, query: Value) -> Result<Value> {
+        let live = self.runtime(None).await?;
+        live.cdp
+            .eval(
+                format!("globalThis.__ocEnhancements.readHistory({query})"),
+                live.main,
+            )
+            .await
+    }
     // 网页与桌面共享本实例的模型目录和分类服务。
     pub async fn select_route(&self, query: Value) -> Result<Value> {
         let live = self.runtime(None).await?;

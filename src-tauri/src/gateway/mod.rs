@@ -3,6 +3,7 @@ mod background;
 mod bootstrap;
 mod connections;
 mod files;
+mod history;
 mod http;
 mod inline;
 mod preview;

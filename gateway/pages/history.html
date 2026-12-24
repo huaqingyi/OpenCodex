@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="{{LANG}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>OpenCodex</title>
+<link rel="icon" type="image/png" href="/oc/brand.png">
+<style>
+/* 独立阅读页只用系统字体，窄屏保留足够的操作与阅读空间。 */
+:root{color-scheme:light;--bg:#fff;--ink:#202123;--muted:#64676e;--line:#e6e8e8;--soft:#f4f6f6;--accent:#116b55}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#17181b;--ink:#eceef0;--muted:#a9afb8;--line:#383b42;--soft:#25282b;--accent:#73d8b7}}
+*{box-sizing:border-box}
+[hidden],:empty:is(#status,#note){display:none}
+html{scroll-padding-top:70px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;overflow-wrap:anywhere}
+main,nav{max-width:780px;margin:auto;padding-inline:max(18px,env(safe-area-inset-left)) max(18px,env(safe-area-inset-right))}
+header{position:sticky;top:0;z-index:2;padding-top:env(safe-area-inset-top);background:var(--bg);border-bottom:1px solid var(--line)}
+nav,.brand,#controls,.meta,footer{display:flex;align-items:center;gap:12px}
+nav{min-height:58px;font-size:14px;gap:16px;flex-wrap:wrap}
+.brand{margin-right:auto;gap:8px;color:var(--ink);font-size:16px;font-weight:600}
+.brand img{border-radius:7px}
+nav a,nav button,.action{display:inline-flex;align-items:center;justify-content:center;min-height:44px}
+a,button{color:var(--accent);text-decoration:none;cursor:pointer;font:inherit}
+button{padding:0;background:none;border:0}
+button:disabled{opacity:.6;cursor:wait}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+main{padding-block:24px max(44px,env(safe-area-inset-bottom))}
+h1{font-size:23px;letter-spacing:-.4px;line-height:1.4;font-weight:650;margin:0}
+#note,#status,small,time,.meta{font-size:13px;color:var(--muted)}
+#note{margin:6px 0 16px}
+#controls{margin-bottom:12px}
+input{min-width:0;flex:1;height:44px;border:1px solid var(--line);background:var(--soft);color:inherit;font:inherit;border-radius:12px;padding:0 14px}
+.action{font-size:14px;font-weight:550;min-width:60px;padding:0 14px;background:var(--soft);border-radius:12px}
+#search{background:#14785f;color:white}
+#threads a{display:block;padding:14px 2px;border-bottom:1px solid var(--line);color:var(--ink)}
+#threads a:hover{color:var(--accent)}
+#threads strong{font-weight:550;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.48}
+.meta{justify-content:space-between;margin-top:4px}
+time{flex:none;font-variant-numeric:tabular-nums}
+#status{text-align:center;padding:16px 0;margin:0}
+#more:not([hidden]),#retry:not([hidden]){margin:16px auto;display:flex;width:fit-content;max-width:100%}
+article{padding:14px 0 20px;border-bottom:1px solid var(--line)}
+article b{color:var(--accent);font-weight:600;font-size:14px}
+article.user b{color:var(--ink)}
+article p{white-space:pre-wrap;margin:8px 0 0;line-height:1.75}
+article.user p{background:var(--soft);border-radius:12px;padding:12px 14px}
+footer{justify-content:space-between;margin-top:18px}
+footer button{min-height:44px;font-size:14px}
+@media(max-width:400px){nav{gap:12px;font-size:13px}.brand{font-size:15px}nav .brand img{width:23px;height:23px}}
+@media(max-width:375px){.brand span{display:none}}
+@media(max-width:480px){html[lang="en"] .brand span{display:none}}
+</style>
+<script defer src="/oc/history.js"></script>
+</head>
+<body>
+<header><nav>
+<a class="brand" href="/"><img src="/oc/brand.png" alt="" width="27" height="27"><span>OpenCodex</span></a>
+<a id="back" href="/oc/history" hidden></a>
+<button id="latest" type="button" hidden></button>
+<a id="preview" href="/oc/previews" {{PREVIEW_VISIBILITY}}></a>
+<a id="chat" href="/"></a>
+</nav></header>
+<main>
+<h1 id="title"></h1>
+<p id="note"></p>
+<div id="controls" role="search" hidden>
+<input id="term" type="search" maxlength="120" autocomplete="off" enterkeyhint="search">
+<button id="search" class="action" type="button"></button>
+</div>
+<section id="threads"></section>
+<p id="status" role="status"></p>
+<button id="retry" class="action" type="button" hidden></button>
+<button id="more" class="action" type="button" hidden></button>
+<section id="messages"></section>
+<footer><button id="refresh" type="button"></button><button id="logout" type="button"></button></footer>
+</main>
+</body>
+</html>

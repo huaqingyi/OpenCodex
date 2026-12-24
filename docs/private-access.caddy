@@ -3,7 +3,7 @@
 	handle_errors 502 503 504 {
 		@oc_page {
 			method GET
-			path / /c/* /oc/previews
+			path / /c/* /oc/previews /oc/history
 			header Accept *text/html*
 		}
 		handle @oc_page {
