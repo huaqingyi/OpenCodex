@@ -114,17 +114,32 @@ impl Attachment {
             .await
     }
     // 独立窗口只暴露固定的退订入口，宿主在操作前自行复核会话是否仍然闲置。
-    pub async fn release_idle_history(&self, id: uuid::Uuid) -> Result<Value> {
-        let live = self.runtime(None).await?;
-        live.cdp
-            .eval(
-                format!(
-                    "globalThis.__ocEnhancements.releaseIdleHistory({})",
-                    json!(id)
-                ),
-                live.main,
-            )
+    pub async fn release_idle_history(
+        &self,
+        id: uuid::Uuid,
+        expected: Option<&str>,
+    ) -> Result<Value> {
+        let live = self.runtime(expected).await?;
+        // 桌面与网关在同一台机器。给排队中的调用附加绝对截止时间，迟到时不得退订。
+        let budget = std::time::Duration::from_millis(if expected.is_some() { 900 } else { 7500 });
+        let deadline = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(err)?
+            .as_millis()
+            + budget.as_millis();
+        let check = live.cdp.eval(
+            format!(
+                "globalThis.__ocEnhancements.releaseIdleHistory({}, {}, {})",
+                json!(id),
+                expected.is_some(),
+                deadline
+            ),
+            live.main,
+        );
+        // 不让上游的长超时占用新的网页握手。预留时间让已经发出的本机操作完成。
+        tokio::time::timeout(budget + std::time::Duration::from_millis(300), check)
             .await
+            .unwrap_or_else(|_| Ok(json!("retry")))
     }
     // 登出时只清理本次登录的阅读缓存。接入中断时由挂载生命周期回收。
     pub async fn forget_history(&self, scope: &str) {

@@ -128,6 +128,88 @@ mod integration {
             }
         }
     }
+    // 用临时写锁和两个真实的网关连接复现手机离开、重连和退出。
+    // 仅模拟最后的宿主退订，测试不会打开用户的桌面会话。
+    #[tokio::test]
+    async fn web_chat_waits_for_all_tabs_recovery_and_an_idle_task() {
+        use super::super::connections::Resume;
+        use super::super::outbox::Socket as Channel;
+        use std::time::{Duration, Instant};
+        let (root, _, running, base) = setup().await;
+        let g = &running.gateway;
+        let _cookie = login(&base).await;
+        let session = g
+            .auth
+            .lock()
+            .await
+            .sessions
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        let id = uuid::Uuid::new_v4();
+        let dir = root.join("thread-writer-locks");
+        std::fs::create_dir(&dir).unwrap();
+        let file = std::fs::File::create(dir.join(format!("{id}.lock"))).unwrap();
+        file.lock().unwrap();
+        let (first, _rx1, _) = Channel::channel();
+        let (second, _rx2, _) = Channel::channel();
+        let (third, _rx3, _) = Channel::channel();
+        let resume = |generation| {
+            Some(Resume {
+                gzip: false,
+                generation,
+                through: 0,
+                runtime: "mac".into(),
+            })
+        };
+        let gen = g
+            .register_connection("one", &session, &first, "a".into(), resume(None))
+            .await
+            .unwrap();
+        g.register_connection("two", &session, &second, "a".into(), None)
+            .await
+            .unwrap();
+        let c = &g.connections;
+        c.web_chats
+            .lock()
+            .await
+            .visit("mac", &format!("/local/{id}"));
+        let later = Instant::now() + Duration::from_secs(600);
+        let forbidden = |_, _| async { panic!("active client lost its subscription") };
+        g.detach_connection("two", &second, true).await;
+        c.release_web_chat(&root, later, forbidden).await;
+        g.detach_connection("one", &first, false).await;
+        c.release_web_chat(&root, later, forbidden).await;
+        g.register_connection("one", &session, &third, "b".into(), resume(gen))
+            .await
+            .unwrap();
+        g.detach_connection("one", &first, true).await;
+        c.release_web_chat(&root, later, forbidden).await;
+        assert_eq!(g.connections().await.0, 1);
+        g.end_owner(&session.owner, "test logout").await;
+        c.release_web_chat(&root, Instant::now(), forbidden).await;
+        c.release_web_chat(&root, later, |_, _| async { Some(json!("busy")) })
+            .await;
+        c.release_web_chat(&root, later + Duration::from_secs(10), forbidden)
+            .await;
+        assert!(history::writer_locked(&root, id));
+        c.release_web_chat(
+            &root,
+            later + Duration::from_secs(31),
+            |thread, marker| async move {
+                assert_eq!(thread, id);
+                assert_eq!(marker, "mac");
+                file.unlock().unwrap();
+                Some(json!("unsubscribed"))
+            },
+        )
+        .await;
+        assert!(!history::writer_locked(&root, id));
+        running.stop().await;
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
     #[tokio::test]
     async fn foreground_probe_does_not_advance_replay_or_ack() {
         let (root, _, running, base) = setup().await;

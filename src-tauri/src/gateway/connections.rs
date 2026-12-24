@@ -99,7 +99,8 @@ pub(super) struct Resume {
 }
 #[derive(Default)]
 pub(super) struct Connections {
-    // 独立窗口手动释放闲置订阅时，仅阻止新握手，不阻塞已有连接的收发。
+    pub(super) web_chats: Mutex<super::web_chats::WebChats>,
+    // 独立窗口释放闲置订阅时，仅阻止新握手，不阻塞已有连接的收发。
     pub(super) admission: Mutex<()>,
     pub(super) peers: Mutex<HashMap<String, Peer>>,
     pub(super) claims: Mutex<HashMap<String, (String, u64)>>,
@@ -169,6 +170,12 @@ impl Gateway {
                 .as_ref()
                 .is_none_or(|state| runtime == Some(state.runtime.as_str()))
             {
+                if frame["op"] == "ui" && frame["kind"] == "route" && super::history::isolated(self)
+                {
+                    if let (Some(marker), Some(path)) = (runtime, frame["data"]["path"].as_str()) {
+                        self.connections.web_chats.lock().await.visit(marker, path);
+                    }
+                }
                 peer.deliver(&wire);
             }
         }
@@ -243,6 +250,8 @@ impl Gateway {
         )
     }
     pub(super) async fn claim(&self, id: &str, session: &Session) -> Result<()> {
+        // 首次 HTTP 调用也可以先于 WebSocket 握手到达。
+        let _guard = self.connections.admission.lock().await;
         let mut claims = self.connections.claims.lock().await;
         let peers = self.connections.peers.lock().await;
         if self.connections.used.lock().await.contains_key(id) && !peers.contains_key(id) {
@@ -337,6 +346,7 @@ impl Gateway {
                     detached_until: 0,
                 })
             };
+            self.connections.web_chats.lock().await.joined();
             claims.remove(id);
             used.insert(id.into(), session.expires + 120);
             if let Some(recovery) = &peer.recovery {
@@ -436,6 +446,11 @@ impl Gateway {
 
     // 确认网页退出或恢复窗口过期后，才清理宿主端口和下载票据。
     async fn release_connection(&self, id: &str) {
+        self.connections
+            .web_chats
+            .lock()
+            .await
+            .disconnected(std::time::Instant::now());
         self.tickets.lock().await.retain(|_, t| t.client != id);
         let _ = self.native(json!({"op":"release","client":id})).await;
     }

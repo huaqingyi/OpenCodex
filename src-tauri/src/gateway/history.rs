@@ -149,7 +149,7 @@ fn other_writer(home: &std::path::Path, thread: &serde_json::Value) -> bool {
     writer_locked(home, id)
 }
 
-fn writer_locked(home: &std::path::Path, id: uuid::Uuid) -> bool {
+pub(super) fn writer_locked(home: &std::path::Path, id: uuid::Uuid) -> bool {
     let path = home.join("thread-writer-locks").join(format!("{id}.lock"));
     if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return false;
@@ -187,7 +187,7 @@ fn writer_state(g: &Gateway, data: &mut serde_json::Value) {
 }
 
 // 只有 Mac 独立窗口可提供本机空闲会话的主动退订。其他实例仍然只读。
-fn isolated(g: &Gateway) -> bool {
+pub(super) fn isolated(g: &Gateway) -> bool {
     cfg!(target_os = "macos")
         && !g.fixture
         && g.instance.kind == "daily"
@@ -217,7 +217,8 @@ async fn release_idle(g: &Gateway, request: Request<Body>) -> Response {
     let Ok(_guard) = g.connections.admission.try_lock() else {
         return json_response(409, json!({"busy":true}));
     };
-    if !g.connections.peers.lock().await.is_empty() {
+    if !g.connections.claims.lock().await.is_empty() || !g.connections.peers.lock().await.is_empty()
+    {
         return json_response(409, json!({"busy":true}));
     }
     let home = g.instance.codex_home();
@@ -227,10 +228,14 @@ async fn release_idle(g: &Gateway, request: Request<Body>) -> Response {
     if g.session(&headers).await.is_none() {
         return json_response(401, json!({"expired":true}));
     }
-    let outcome = g.attachment.release_idle_history(q.thread_id).await;
+    let outcome = g.attachment.release_idle_history(q.thread_id, None).await;
     match outcome.as_ref().ok().and_then(|data| data.as_str()) {
         Some("busy") => json_response(409, json!({"busy":true})),
+        Some(reason @ ("queued" | "terminal" | "goal" | "retry")) => {
+            json_response(409, json!({"reason":reason}))
+        }
         Some("unsubscribed") => {
+            g.connections.web_chats.lock().await.forget(q.thread_id);
             // 桌面延迟结束订阅。让阅读页查询后续状态，不长时间阻塞新连接。
             if writer_locked(&home, q.thread_id) {
                 json_response(202, json!({"released":false}))

@@ -82,6 +82,7 @@ pub(super) async fn sweep(g: Arc<Gateway>, mut stop: watch::Receiver<bool>) {
                 g.tickets.lock().await.retain(|_, t| t.expires > now());
                 g.previews.lock().await.sweep();
                 g.sweep_connections().await;
+                g.sweep_web_chats().await;
             }
         }
     }
