@@ -72,6 +72,7 @@ export function routingView(router, schedule) {
     router.setAuto(active);
     schedule();
   }
+  let wasEnabled = true;
   const menu = modelMenu(() => select(true), () => select(false));
   const tooltip = detailTooltip('route');
   const style = document.createElement('style');
@@ -84,7 +85,11 @@ export function routingView(router, schedule) {
 
   return {
     render(settings, routes, activeTurns) {
-      menu.render(settings.enhancements.smartRouting, router.usesAuto());
+      // 禁用后只执行一次清理，不再为每段流式文本查找模型菜单和回复栏。
+      const enabled = settings.enhancements.smartRouting;
+      if (!enabled && !wasEnabled) return;
+      wasEnabled = enabled;
+      menu.render(enabled, enabled && router.usesAuto());
       const retained = new Set();
       if (settings.enhancements.smartRouting && settings.classification?.showRoute && routes.size) {
         const records = new Map();

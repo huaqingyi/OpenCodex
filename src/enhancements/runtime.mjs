@@ -1,6 +1,8 @@
 import { setLocale } from '../i18n.mjs';
 import { t } from './i18n.mjs';
 import entries from 'enhancements:index';
+import { shareMessageWalk } from './shared/messages.mjs';
+import { renderQueue } from './shared/render-queue.mjs';
 
 // 公共运行时只负责注册、生命周期、消息分发和一次一帧的共享渲染。
 // 功能契约：update(settings)、dispose()；按需提供 start()、render()、observe(value)。
@@ -9,14 +11,9 @@ import entries from 'enhancements:index';
 export function enhancements(initial, send, publishRoute, createPlatform) {
   // 桌面和网页只采用启动器下发的语言，设置广播到达后重绘可见增强。
   setLocale(initial.locale);
-  let disposed = false,
-    scheduled = false;
-  const schedule = () => {
-    if (!disposed && !scheduled) {
-      scheduled = true;
-      requestAnimationFrame(render);
-    }
-  };
+  let disposed = false;
+  const queue = renderQueue(render);
+  const schedule = () => queue.schedule();
   // 各插件只提供本轮新增的上下文，合并时保留宿主和其他插件的指令。
   function extendTurnContext(turn, threadId = turn.threadId ?? turn.conversationId) {
     let additionalContext = turn.additionalContext;
@@ -29,18 +26,22 @@ export function enhancements(initial, send, publishRoute, createPlatform) {
   const context = { settings: initial, send, publishRoute, schedule, extendTurnContext };
   const platform = createPlatform(context);
   const common = new Map(entries.map(({ id, create }) => [
-    id, create({ ...context, ...platform.provides, id })
+    id, create({ ...context, ...platform.provides, id, schedule: () => queue.schedule(id) })
   ]));
   const features = [...common.values(), ...(platform.features ?? [])];
   const contributors = features.filter(feature => feature.turnContext);
   // 提交管线优先消费内部消息，普通插件共享其余通知。
   const pipeline = features.find(feature => typeof feature.prepareSubmission === 'function');
-  function render() {
-    scheduled = false;
+  function render(selected) {
     if (disposed) return;
-    for (const feature of features) feature.render?.();
+    if (!selected) {
+      for (const feature of features) feature.render?.();
+      return;
+    }
+    // 插件计时器、悬停、用量等只影响本插件。保留原来的插件顺序。
+    for (const [id, feature] of common) if (selected.has(id)) feature.render?.();
   }
-  const observer = new MutationObserver(schedule);
+  const observer = new MutationObserver(queue.changed);
   function ready() {
     if (disposed) return;
     for (const feature of features) feature.start?.();
@@ -77,16 +78,20 @@ export function enhancements(initial, send, publishRoute, createPlatform) {
     },
     incoming(value) {
       // 内部分类响应先由调度消费，避免进入其他功能或本机页面。
-      const result = pipeline ? pipeline.incoming(value) : value;
-      if (result !== null) observeOthers(result);
-      return result;
+      return shareMessageWalk(value, () => {
+        const result = pipeline ? pipeline.incoming(value) : value;
+        if (result !== null) observeOthers(result);
+        return result;
+      });
     },
     observe(value, port) {
       // 仅调度管线使用入站端口关联 RPC 回调，其他插件仍接收原始消息。
-      pipeline?.observe(value, port);
-      observeOthers(value);
-      schedule();
-      return value;
+      // 端口确认、释放和纯文本增量仍逐条交付，不隐式触发全部插件重绘。
+      return shareMessageWalk(value, () => {
+        pipeline?.observe(value, port);
+        observeOthers(value);
+        return value;
+      });
     },
     disconnected() {
       this.dispose();
@@ -96,6 +101,7 @@ export function enhancements(initial, send, publishRoute, createPlatform) {
       disposed = true;
       document.removeEventListener('DOMContentLoaded', ready);
       observer.disconnect();
+      queue.dispose();
       for (const feature of features) feature.dispose?.();
     }
   };

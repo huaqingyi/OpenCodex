@@ -35,7 +35,8 @@ export function renderBadge(view, badge, entry, cost, canQuery) {
   } else if (badge.dataset?.ocUsageModel) delete badge.dataset.ocUsageModel;
   const display = '  ' + (entry.missingAgents ? '≈ ' : '') + text + (speed ? '  ' + speed : '');
   if (badge.textContent !== display) badge.textContent = display;
-  badge.lang = locale();
+  // 相同属性也会产生观察记录，只有语言变化时才写回。
+  if (badge.lang !== locale()) badge.lang = locale();
   if (value && view.isHovered(badge)) {
     // 仅有子线程的轮次需要解释合并范围，关闭合并时保留“仅当前会话”。
     const scope = entry.threads?.length ? entry.includeSubagents : undefined;

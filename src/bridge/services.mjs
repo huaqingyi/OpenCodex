@@ -26,6 +26,11 @@ export function adaptServices(services, { Target, Ticket, ui, client, peer, subs
   class Navigation extends Target {
     setHistorySwipeNavigationState() {}
     setPageWindowPath(path) {
+      // 支持主动路径通知的宿主不再定时拉取整份窗口摘要。
+      if (typeof path === 'string' && path.startsWith('/')) {
+        peer.hasNavigation = true;
+        clearInterval(peer.timer);
+      }
       void ui(client, 'route', { path }).catch(() => {});
     }
     setPageConnectorOAuthStates() {}

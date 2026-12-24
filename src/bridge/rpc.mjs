@@ -181,14 +181,14 @@ export function attachRpc({ core, Session, Stub, Target, mainReference }, marker
       let busy = false,
         lastPath;
       peer.timer = setInterval(async () => {
-        if (busy || peer.ended) return;
+        if (busy || peer.ended || peer.hasNavigation) return;
         busy = true;
         let operation;
         try {
           operation = peer.remote.services.appActions.run({ action: { type: 'app.get_summary' } });
           const result = await operation;
           const path = result.window?.route?.pathname;
-          if (path && path !== lastPath && !peer.ended) {
+          if (path && path !== lastPath && !peer.ended && !peer.hasNavigation) {
             await ui(client, 'route', { path });
             lastPath = path;
           }

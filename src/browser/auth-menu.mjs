@@ -137,7 +137,20 @@ export function installAuthMenu() {
       if (next?.matches(selector)) { stop(event); next.focus(); }
     }
   }
-  const observer=new MutationObserver(schedule);
+  // 流式正文变化与账户菜单无关。只检查变化的子树、菜单内变动和关联按钮。
+  const observer = new MutationObserver(records => {
+    for (const item of items) if (!item.isConnected) items.delete(item);
+    for (const record of records) {
+      const target = record.target;
+      if (target.closest?.(menuSelector) || (record.type === 'attributes' &&
+          (target.hasAttribute('aria-controls') || target.hasAttribute('aria-expanded') ||
+           target.querySelector(menuSelector)))) return schedule();
+      for (const node of record.addedNodes) {
+        if (node.nodeType === 1 && (node.matches(menuSelector) ||
+            (node.childElementCount && node.querySelector(menuSelector)))) return schedule();
+      }
+    }
+  });
   observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','aria-hidden','data-state','aria-expanded','aria-labelledby','aria-controls','role']});
   for(const type of ['pointerdown','click','keydown'])document.addEventListener(type,handle,true);
   schedule();

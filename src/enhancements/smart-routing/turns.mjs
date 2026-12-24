@@ -76,14 +76,21 @@ export function turnRoutes(schedule, publishRoute) {
     },
     observe(value, port) {
       acceptCreation(value, port);
+      let changed = false;
       // 真实 RPC 提交通过客户端消息 ID 关联轮次，不按“最近一次任务”猜测。
       walkValues(value, (message) => {
         const params = message.params;
         if (!params?.threadId) return;
         const turnId = params.turnId || params.turn?.id;
-        if (turnId && message.method === 'turn/started') activeTurns.set(params.threadId, turnId);
-        if (['turn/completed', 'turn/failed', 'turn/interrupted'].includes(message.method)
-          && activeTurns.get(params.threadId) === turnId) activeTurns.delete(params.threadId);
+        if (turnId && message.method === 'turn/started' && activeTurns.get(params.threadId) !== turnId) {
+          activeTurns.set(params.threadId, turnId);
+          changed = true;
+        }
+        if (turnId && ['turn/completed', 'turn/failed', 'turn/interrupted'].includes(message.method)
+          && activeTurns.get(params.threadId) === turnId) {
+          activeTurns.delete(params.threadId);
+          changed = true;
+        }
         const items = params.item ? [params.item] : params.turn?.items || [];
         for (const item of items) {
           const submission = rpcRoutes.get(item?.clientId);
@@ -97,7 +104,8 @@ export function turnRoutes(schedule, publishRoute) {
           publishRoute(record);
         }
       });
-      schedule();
+      // 实时文字与工具进度不改变路由标签，开始、结束或确认选路才需要更新。
+      if (changed) schedule();
       return value;
     },
     clear() {

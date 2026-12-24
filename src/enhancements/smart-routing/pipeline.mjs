@@ -128,7 +128,8 @@ export function routingPipeline(initial, { send, publishRoute, schedule, routing
       }
       if (value?.request?.method === 'turn/start' && router.isAutomatic(value))
         turns.rememberRequest(value, router.lastRoute);
-      schedule();
+      if (['thread/start', 'thread/resume', 'thread/settings/update', 'turn/start',
+        'config/batchWrite', 'config/value/write'].includes(method)) schedule();
       return result;
     },
     incoming(value) {
@@ -145,6 +146,7 @@ export function routingPipeline(initial, { send, publishRoute, schedule, routing
         if (payload.config?.model === AUTO_MODEL)
           payload.config = { ...payload.config, model: original?.config?.model };
       }
+      if (result !== value) schedule();
       this.observe(result);
       return result;
     },
