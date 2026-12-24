@@ -36,7 +36,7 @@ An instance accepts up to eight HTTP applications on `127.0.0.1`. The example ne
 
 Adapt the [Caddy example](private-access.caddy) to your domain names and ports. Even with wildcard DNS, use exact hostnames for chat and previews. Import the entire example, including the shared `oc_offline` snippet. Retain the Host and WebSocket handling and overwrite the client IP header at the trusted edge. Validate the complete configuration before a graceful reload.
 
-If the tunnel is unavailable, the browser shows a connection notice and retries every 15 seconds on the home page, conversation links, the project picker and the preview home page. The notice only retries GET requests for these pages. It never resubmits a login, upload or message.
+If the tunnel is unavailable, the browser shows a connection notice and retries every 15 seconds on the home page, conversation links, the read-only history, the project picker and the preview home page. The notice only retries GET requests for these pages. It never resubmits a login, upload or message.
 
 ```sh
 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
@@ -50,6 +50,36 @@ Start the instance in the launcher or run the following command from the reposit
 ```
 
 On the server, check that `curl -fsS http://127.0.0.1:29448/oc/health` returns `{"ready":true}`. Verify with `ss -ltn` that both listeners bind only to `127.0.0.1`. Sign in to the web domain from your phone. The QR code in the launcher contains only the URL. Opening the preview domain before granting access from chat should return HTTP 403.
+
+## Opening a conversation on a phone
+
+After sign-in, the home page shows up to five recent chats. On a phone, you have 2.4 seconds to pick a chat before the home page starts downloading large modules. Tap the draft field or **Open the full app now** to skip the delay. The same tab skips it once the current runtime has loaded. Direct links show up to three short excerpts. Tap **Earlier messages** to expand them and page back. Once you start reading, the preview stays in place until you choose **Open full chat**. The startup panel shows the current stage, elapsed time and options to reload or open the read-only history.
+
+Drafts in the startup panel live only on the current page. Tap **Move to composer** when the chat is ready, review the text, then send it manually. Copy your draft before reloading or closing the page. Copy is also available if the chat changes, the composer is occupied or its destination cannot be verified. Disabling **Read-only history** turns off the preview and new startup drafts.
+
+The authenticated document can carry up to 32 KiB of history JSON before HTML escaping. It expands contiguous messages locally first. Large responses or slow desktop reads fall back to excerpts or a separate request. Each new history request checks the current account and archive status. The document, chat data and dynamic bootstrap use `no-store`. Keeping the browser’s private cache of fingerprinted scripts and styles helps on repeat visits.
+
+Bookmark `https://codex.example.com/oc/history` to search titles and read saved text without taking over an active chat. Tool results, reasoning and attachments are omitted. The reader marks text shortened at 48,000 UTF-16 code units. Choose **Full chat** to see the rest.
+
+## Optional local precompression
+
+The gateway compresses on demand. With Python 3 and the `brotli` command installed, you can precompress large assets for the current desktop build. Open a complete chat, run this in the same site's browser console and save the resulting JSON array locally as `paths.json`. Only the paths are needed.
+
+```js
+JSON.stringify([...new Set(performance.getEntriesByType('resource')
+  .map(entry => new URL(entry.name))
+  .filter(url => url.origin === location.origin && !url.search && !url.hash)
+  .map(url => url.pathname)
+  .filter(path => /^(?:(?:\/oc\/modules\/[0-9a-f]{16})?\/assets\/(?:async\/)?[0-9]+\.[0-9a-f]{10}\.js|\/assets\/async\/[0-9a-f]{12}\.css)$/.test(path)))])
+```
+
+From the repository root, supply the actual local port and `OPENCODEX_HOME` and enter the web password when prompted.
+
+```sh
+python3 scripts/prepare-static.py paths.json --port 29448 --home ~/.opencodex
+```
+
+The script connects only to loopback, accepts fingerprinted immutable JS and CSS, skips files below 100,000 bytes and checks decompression before writing to the private `static-br-v1` directory. The maximum source size is 16 MiB. The gateway verifies the content again on first use. For assets already in the gateway’s memory cache, the next restart picks up the new files and requires a fresh sign-in. Repeat the process after a desktop update. Keep the cache, path list and desktop assets out of source control and public storage.
 
 ## Use and troubleshoot
 
