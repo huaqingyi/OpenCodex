@@ -87,7 +87,9 @@ The script connects only to loopback, accepts fingerprinted immutable JS and CSS
 
 Open the browser panel and enter a URL reachable from the Mac. On narrow screens, choose **Show tabs** to return to the panel. The regular address bar, reload and history buttons control the original tab. Taps, scrolling, text entry and navigation keys act on the page running on the Mac, including any signed-in websites.
 
-The **Browser panel preview** enhancement uses the authenticated, same-origin `/oc/browser` WebSocket. Keep the desktop, debugger and local project ports private. Each tab accepts one remote controller at a time. Hiding the panel or backgrounding the page stops the stream and restores the viewport. If an automated task controls the tab, wait until it finishes and choose **Reconnect**. Reconnecting does not replay clicks or text.
+Open a tab, a web link or a file to display a preview. After reloading, switching chats or hiding the panel, choose **Show tabs** to see the saved tabs again. The panel uses the mobile layout where available and scales fixed-width pages to fit.
+
+The **Browser panel preview** enhancement uses the authenticated, same-origin `/oc/browser` WebSocket. Keep the desktop, debugger and local project ports private. Each tab accepts one remote controller at a time. While an automated task controls the tab, you can watch the page. The panel tries to restore control when the task releases the tab. Hiding the panel or backgrounding the page stops the stream. Reconnecting does not replay clicks or text. If the Mac has closed the page, press Enter in the address bar to open it again.
 
 ## Use and troubleshoot
 
