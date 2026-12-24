@@ -83,6 +83,12 @@ python3 scripts/prepare-static.py paths.json --port 29448 --home ~/.opencodex
 
 The script connects only to loopback, accepts fingerprinted immutable JS and CSS, skips files below 100,000 bytes and checks decompression before writing to the private `static-br-v1` directory. The maximum source size is 16 MiB. The gateway verifies the content again on first use. For assets already in the gateway’s memory cache, the next restart picks up the new files and requires a fresh sign-in. Repeat the process after a desktop update. Keep the cache, path list and desktop assets out of source control and public storage.
 
+## Preview a browser tab
+
+Open the browser panel and enter a URL reachable from the Mac. On narrow screens, choose **Show tabs** to return to the panel. The regular address bar, reload and history buttons control the original tab. Taps, scrolling, text entry and navigation keys act on the page running on the Mac, including any signed-in websites.
+
+The **Browser panel preview** enhancement uses the authenticated, same-origin `/oc/browser` WebSocket. Keep the desktop, debugger and local project ports private. Each tab accepts one remote controller at a time. Hiding the panel or backgrounding the page stops the stream and restores the viewport. If an automated task controls the tab, wait until it finishes and choose **Reconnect**. Reconnecting does not replay clicks or text.
+
 ## Use and troubleshoot
 
 - Bookmark `https://codex.example.com/oc/previews` for a lightweight project picker. It requires sign-in and opens only the configured project roots, without fetching the desktop app or chat history.

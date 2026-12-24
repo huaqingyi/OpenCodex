@@ -128,6 +128,35 @@ mod integration {
             }
         }
     }
+    // 独立图像通道必须由同源、已登录并且持有主连接的页面打开。
+    #[tokio::test]
+    async fn browser_requires_live_client_and_matching_login() {
+        let (root, _, running, base) = setup().await;
+        let cookie = login(&base).await;
+        let other = login(&base).await;
+        let id = uuid::Uuid::new_v4().to_string();
+        let request = |origin: &str, auth: &str| {
+            let mut req = format!("{}/oc/browser?client={id}", base.replace("http:", "ws:"))
+                .into_client_request()
+                .unwrap();
+            req.headers_mut().insert("origin", origin.parse().unwrap());
+            req.headers_mut().insert("cookie", auth.parse().unwrap());
+            tokio_tungstenite::connect_async(req)
+        };
+        assert!(request(&base, &cookie).await.is_err());
+        let mut main = socket(&base, &cookie, &id).await;
+        assert!(request(&base, &other).await.is_err());
+        assert!(request(&base, "").await.is_err());
+        assert!(request("https://example.invalid", &cookie).await.is_err());
+        let (mut view, _) = request(&base, &cookie).await.unwrap();
+        view.close(None).await.unwrap();
+        running.gateway.settings.write().await["enhancements"]["browserPreview"] = json!(false);
+        assert!(request(&base, &cookie).await.is_err());
+        main.close(None).await.unwrap();
+        running.stop().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn foreground_probe_does_not_advance_replay_or_ack() {
         let (root, _, running, base) = setup().await;

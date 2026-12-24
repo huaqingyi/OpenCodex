@@ -108,7 +108,7 @@ impl Attachment {
         let mut log = DiscoveryLog::default();
         let started = Instant::now();
         let settings = self.settings.read().await.clone();
-        let result = Self::install(cdp.clone(), settings, &p.executable, &mut log).await;
+        let result = Self::install(cdp.clone(), port, settings, &p.executable, &mut log).await;
         if !log.zh.is_empty() && !result.as_ref().is_err_and(super::waiting_for_client) {
             let (zh, en) = if result.is_ok() {
                 ("接入成功", "Attached")
@@ -400,6 +400,7 @@ impl Attachment {
 
     async fn install(
         cdp: Cdp,
+        port: u16,
         settings: Value,
         _executable: &str,
         log: &mut DiscoveryLog,
@@ -438,6 +439,7 @@ impl Attachment {
                 .and_then(|value| crate::process::RuntimeVersion::from_value(_executable, value));
             let mut live = Live {
                 assets: Arc::default(),
+                port,
                 cdp: cdp.clone(),
                 isolated,
                 main,

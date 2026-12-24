@@ -59,6 +59,8 @@ fn waiting_for_client(error: &Error) -> bool {
 #[derive(Clone)]
 pub struct Live {
     assets: Arc<Generation>,
+    // 附属视图仅能在已挂载实例的本地端口中查找。
+    pub port: u16,
     pub cdp: Cdp,
     pub isolated: i64,
     pub main: i64,

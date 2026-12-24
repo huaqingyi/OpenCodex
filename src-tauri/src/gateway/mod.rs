@@ -1,6 +1,7 @@
 //! 单实例网关装配和后台任务；协议、文件与连接管理由子模块负责。
 mod background;
 mod bootstrap;
+mod browser;
 mod connections;
 mod files;
 mod history;
@@ -31,6 +32,7 @@ pub struct Gateway {
     pub attachment: Attachment,
     auth: Mutex<Auth>,
     connections: Connections,
+    browser_views: browser::Leases,
     previews: Mutex<preview::Access>,
     tickets: Mutex<HashMap<String, Ticket>>,
     pub settings: RwLock<Value>,
@@ -97,6 +99,7 @@ impl Gateway {
                 instance.access_password.is_none(),
             )),
             connections: Connections::default(),
+            browser_views: browser::Leases::default(),
             previews: Mutex::default(),
             tickets: Mutex::new(HashMap::new()),
             settings: RwLock::new(settings),
@@ -115,6 +118,7 @@ impl Gateway {
         let price_updates = g.prices.subscribe();
         let router = Router::new()
             .route("/oc/events", get(ws))
+            .route("/oc/browser", get(browser::upgrade))
             .fallback(handle)
             .with_state(g.clone());
         let mut end = rx.clone();

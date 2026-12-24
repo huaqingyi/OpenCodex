@@ -56,6 +56,8 @@ const effects = enhancements(
     messages.request('invoke', 'codex_desktop:message-from-view', [message], false, true),
   (record) => transport.send({ op: 'route', value: record }),
   context => webFeatures(context, {
+    // 恢复连接后网页可能更换编号，附属通道每次连接都读取当前值。
+    getClientId: () => transport.id,
     downloadFile: options => windows.downloadFile(options),
     transmit: frame => transport.send(frame)
   })

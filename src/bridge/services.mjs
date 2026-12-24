@@ -207,9 +207,16 @@ export function adaptServices(services, { Target, Ticket, ui, client, peer, subs
       return ui(client, 'new-window', { path: '/' });
     }
   }
+  const browser = services.browserHost;
+  // 网页拥有独立的虚拟宿主。禁止把网页的渲染器编号注册到桌面，避免覆盖原生标签。
+  const preview = globalThis.__ocEnhancements;
+  peer.cleanup.push(() => preview?.releaseBrowserPreview?.(client));
   class BrowserHost extends Target {
     registerWebviewHostSession() {
-      return false;
+      return preview?.browserPreviewEnabled?.() ?? false;
+    }
+    registerWebviewHost(request) {
+      return preview?.registerBrowserPreview?.(client, request) ?? false;
     }
     registerSessionTabOpener() {
       return new Ticket();
@@ -217,9 +224,12 @@ export function adaptServices(services, { Target, Ticket, ui, client, peer, subs
     subscribePermissionPrompts() {
       return new Ticket();
     }
-    syncView() {}
-    runPageCommand() {
-      throw Error('远程 Electron 内嵌浏览器尚未实现，请使用浏览器标签页');
+    syncView(request) {
+      if (request?.visible) preview?.registerBrowserPreview?.(client, request);
+    }
+    runPageCommand(request) {
+      if (!preview?.browserPreviewEnabled?.()) return 'page-unavailable';
+      return browser.runPageCommand(request);
     }
   }
   class Detached extends Target {
