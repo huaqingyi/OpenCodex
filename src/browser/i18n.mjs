@@ -7,6 +7,7 @@ export const { t, localize, setMessage } = createI18n({
   'browser.connection.unsupportedPreloadModule': ["本机 preload 需要尚未适配的模块：{name}", "The desktop preload requires an unsupported module: {name}"],
   'browser.connection.sessionDisconnected': ["连接会话已断开", "The session disconnected"],
   'browser.connection.disconnected': ["连接已断开", "Disconnected"],
+  'browser.connection.backlog': ["连接繁忙，新请求未发出。请核对会话后重试。", "Connection busy. New request not sent. Check the chat before retrying."],
   'browser.files.selectProjectDirectory': ["选择项目目录", "Select project directory"],
   'browser.files.path': ["文件路径", "File path"],
   'browser.files.size': ["文件大小", "Size"],

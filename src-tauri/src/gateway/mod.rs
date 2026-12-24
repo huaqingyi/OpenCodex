@@ -6,6 +6,7 @@ mod files;
 mod history;
 mod http;
 mod inline;
+mod outbox;
 mod preview;
 mod tunnel;
 mod websocket;

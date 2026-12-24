@@ -113,6 +113,33 @@ impl Attachment {
             )
             .await
     }
+    // 独立窗口只暴露固定的退订入口，宿主在操作前自行复核会话是否仍然闲置。
+    pub async fn release_idle_history(&self, id: uuid::Uuid) -> Result<Value> {
+        let live = self.runtime(None).await?;
+        live.cdp
+            .eval(
+                format!(
+                    "globalThis.__ocEnhancements.releaseIdleHistory({})",
+                    json!(id)
+                ),
+                live.main,
+            )
+            .await
+    }
+    // 登出时只清理本次登录的阅读缓存。接入中断时由挂载生命周期回收。
+    pub async fn forget_history(&self, scope: &str) {
+        if let Some(live) = self.live.read().await.clone() {
+            let script = format!(
+                "globalThis.__ocEnhancements?.forgetHistory?.({})",
+                json!(scope)
+            );
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(200),
+                live.cdp.eval(script, live.main),
+            )
+            .await;
+        }
+    }
     // 网页与桌面共享本实例的模型目录和分类服务。
     pub async fn select_route(&self, query: Value) -> Result<Value> {
         let live = self.runtime(None).await?;

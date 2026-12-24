@@ -2,6 +2,7 @@
 use super::{
     connections::Resume,
     http::{client, error_response, origin, query},
+    outbox::{Packet, Socket},
     Gateway,
 };
 use crate::auth::{now, Session};
@@ -15,8 +16,8 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::time::Duration;
 use std::{io::Read, net::SocketAddr, sync::Arc};
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
@@ -176,7 +177,7 @@ async fn connected(
     let gzip = resume.as_ref().is_some_and(|r| r.gzip);
     let runtime = resume.as_ref().map(|resume| resume.runtime.clone());
     let (mut sink, mut stream) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx, mut overflow) = Socket::channel();
     let Ok(generation) = g
         .register_connection(&id, &session, &tx, address, resume)
         .await
@@ -200,17 +201,23 @@ async fn connected(
     let mut finished = false;
     loop {
         tokio::select! {
+            _ = overflow.changed() => break,
             _ = heartbeat.tick() => {
                 if last_seen.elapsed() > std::time::Duration::from_secs(45) { break; }
                 if sink.send(Message::Ping(Vec::new().into())).await.is_err() { break; }
             }
             _ = requests.join_next(), if !requests.is_empty() => {}
             out = rx.recv() => {
-                let Some(out) = out else { break };
+                let Some(Packet(out, _permit)) = out else { break };
                 let closing = matches!(out, Message::Close(_));
                 if let Message::Close(Some(frame)) = &out { finished = frame.code == 4001; }
                 let out = if gzip { encode(out, utf8).await } else { out };
-                if sink.send(out).await.is_err() || closing { break; }
+                // 已写入套接字的数据仍有超时，避免慢连接一直持有队列和会话。
+                let sent = tokio::select! {
+                    _ = overflow.changed() => break,
+                    result = tokio::time::timeout(Duration::from_secs(30),sink.send(out)) => result,
+                };
+                if !matches!(sent, Ok(Ok(()))) || closing { break; }
             }
             incoming = stream.next() => {
                 let Some(Ok(message)) = incoming else { break };

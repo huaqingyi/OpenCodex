@@ -13,7 +13,7 @@ use tokio_tungstenite::{connect_async_with_config, tungstenite::protocol::WebSoc
 
 #[derive(Clone)]
 pub struct Cdp {
-    tx: mpsc::UnboundedSender<tokio_tungstenite::tungstenite::Message>,
+    tx: mpsc::Sender<tokio_tungstenite::tungstenite::Message>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     sequence: Arc<AtomicU64>,
     pub events: broadcast::Sender<Arc<Value>>,
@@ -28,7 +28,8 @@ impl Cdp {
             .await
             .map_err(err)?;
         let (mut sink, mut stream) = ws.split();
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        // 桌面繁忙时让上游等待可用位置，避免所有客户端持续向无界队列写入。
+        let (tx, mut rx) = mpsc::channel(256);
         let (events, _) = broadcast::channel(4096);
         let c = Self {
             tx,
@@ -112,19 +113,22 @@ impl Cdp {
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
         let id = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
-        if self
-            .tx
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                json!({"id":id,"method":method,"params":params})
-                    .to_string()
-                    .into(),
-            ))
-            .is_err()
-        {
-            self.pending.lock().await.remove(&id);
-            return Err(Error::message("cdp.errors.closed"));
+        let permit = tokio::time::timeout(std::time::Duration::from_secs(5), self.tx.reserve())
+            .await
+            .map_err(|_| Error::message("cdp.errors.requestTimeout"))?
+            .map_err(|_| Error::message("cdp.errors.closed"))?;
+        // 首屏超时会取消外层 Future。清除已经取消的接收方，迟到的结果会被忽略。
+        let mut pending = self.pending.lock().await;
+        if pending.len() >= 128 {
+            pending.retain(|_, waiter| !waiter.is_closed());
         }
+        pending.insert(id, tx);
+        drop(pending);
+        permit.send(tokio_tungstenite::tungstenite::Message::Text(
+            json!({"id":id,"method":method,"params":params})
+                .to_string()
+                .into(),
+        ));
         let result = tokio::time::timeout(std::time::Duration::from_secs(30), rx).await;
         self.pending.lock().await.remove(&id);
         result
@@ -135,9 +139,14 @@ impl Cdp {
         value(self.call("Runtime.evaluate",json!({"expression":expression,"contextId":context,"awaitPromise":true,"returnByValue":true})).await?)
     }
     pub fn close(&self) {
-        let _ = self
-            .tx
-            .send(tokio_tungstenite::tungstenite::Message::Close(None));
+        let close = tokio_tungstenite::tungstenite::Message::Close(None);
+        if let Err(mpsc::error::TrySendError::Full(frame)) = self.tx.try_send(close) {
+            // 停止命令也保留发送顺序，队列已满时等待写入方排空。
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                let _ = tx.send(frame).await;
+            });
+        }
     }
 }
 pub fn value(mut v: Value) -> Result<Value> {

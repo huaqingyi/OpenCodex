@@ -1,5 +1,5 @@
 //! 网页身份、恢复握手与连接释放。
-use super::Gateway;
+use super::{outbox::Socket, Gateway};
 use crate::{
     auth::{now, Session},
     error::{Error, Result},
@@ -7,10 +7,8 @@ use crate::{
 use axum::{extract::ws::Message, http::HeaderMap};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::Mutex;
 use uuid::Uuid;
-
-pub(super) type Socket = mpsc::UnboundedSender<Message>;
 
 pub(super) struct Peer {
     pub(super) address: String,
@@ -28,7 +26,8 @@ struct Recovery {
     received: u64,
     sent: u64,
     bytes: usize,
-    history: VecDeque<(u64, String)>,
+    // 队列与恢复历史共享不可变的底层字节，确认后无需保留第二份正文。
+    history: VecDeque<(u64, axum::extract::ws::Utf8Bytes)>,
 }
 
 impl Recovery {
@@ -75,6 +74,7 @@ impl Peer {
                 r#"{{"op":"frame","seq":{},"value":{frame}}}"#,
                 recovery.sent
             );
+            let wire = axum::extract::ws::Utf8Bytes::from(wire);
             recovery.bytes += wire.len();
             recovery.history.push_back((recovery.sent, wire.clone()));
             // 浏览器离线时保留有限的下行数据。若断线区间超出历史窗口，下一次握手重建宿主桥接。
@@ -83,10 +83,10 @@ impl Peer {
             }
             wire
         } else {
-            frame.to_owned()
+            axum::extract::ws::Utf8Bytes::from(frame.to_owned())
         };
         if let Some(tx) = &self.tx {
-            let _ = tx.send(Message::Text(wire.into()));
+            let _ = tx.send(Message::Text(wire));
         }
     }
 }
@@ -99,6 +99,8 @@ pub(super) struct Resume {
 }
 #[derive(Default)]
 pub(super) struct Connections {
+    // 独立窗口手动释放闲置订阅时，仅阻止新握手，不阻塞已有连接的收发。
+    pub(super) admission: Mutex<()>,
     pub(super) peers: Mutex<HashMap<String, Peer>>,
     pub(super) claims: Mutex<HashMap<String, (String, u64)>>,
     pub(super) used: Mutex<HashMap<String, u64>>,
@@ -129,19 +131,30 @@ impl Gateway {
             .map(|p| p.owner.clone())
             .ok_or(Error::message("gateway.sessions.errors.closed"))?;
         self.auth.lock().await.revoke(&owner);
+        self.attachment.forget_history(&owner).await;
         self.previews.lock().await.remove(&owner);
-        for peer in self
-            .connections
-            .peers
-            .lock()
-            .await
-            .values()
-            .filter(|p| p.owner == owner)
-        {
-            peer.close(4001, "Access revoked");
-        }
+        self.end_owner(&owner, "Access revoked").await;
         Ok(())
     }
+    // 登出时即使移动网络已经断开，也应立即移除该登录的待重连端口与历史。
+    pub(super) async fn end_owner(&self, owner: &str, reason: &str) {
+        let mut expired = Vec::new();
+        let mut peers = self.connections.peers.lock().await;
+        peers.retain(|id, peer| {
+            if peer.owner != owner {
+                return true;
+            }
+            peer.close(4001, reason);
+            expired.push(id.clone());
+            false
+        });
+        drop(peers);
+        for id in expired {
+            self.release_connection(&id).await;
+        }
+        crate::app::instance_changed(&self.instance.id);
+    }
+
     pub(super) async fn deliver(&self, id: &str, frame: Value) {
         let wire = frame.to_string();
         if let Some(peer) = self.connections.peers.lock().await.get_mut(id) {
@@ -273,6 +286,7 @@ impl Gateway {
         resume: Option<Resume>,
     ) -> Result<Option<Uuid>> {
         {
+            let _guard = self.connections.admission.lock().await;
             // 升级请求可能与管理员撤销并发，入表前再次确认会话有效。
             let auth = self.auth.lock().await;
             if !auth
@@ -332,7 +346,7 @@ impl Gateway {
                 }
                 let _ = tx.send(Message::Text(ready.to_string().into()));
                 for (_, wire) in &recovery.history {
-                    let _ = tx.send(Message::Text(wire.clone().into()));
+                    let _ = tx.send(Message::Text(wire.clone()));
                 }
             }
             // 新建和恢复标签页都会改变列表中的连接数。

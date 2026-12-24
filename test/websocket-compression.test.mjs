@@ -446,3 +446,83 @@ test('未协商状态通知批次的旧网关继续逐条收取请求', async t 
   for (const v of socket.frames) session.reply(JSON.parse(v), () => undefined);
   await Promise.all(pending);
 });
+
+// 异步解压停住时验证上限。仅已交付的第一帧可以确认，后续按序重放。
+test('下行积压时释放旧队列并从已消费序号继续，迟到的解压不会重复交付', async t => {
+  const gate = Promise.withResolvers();
+  class StalledBlob extends Blob {
+    stream() {
+      return new ReadableStream({ async start(controller) {
+        await gate.promise;
+        controller.enqueue(gzipSync(JSON.stringify({op:'frame',seq:2,value:'late'})));
+        controller.close();
+      } });
+    }
+  }
+  const page = await browser(t);
+  const {session,socket} = page;
+  socket.handshake('gzip1');
+  socket.deliver(JSON.stringify({op:'frame',seq:1,value:'ready'}));
+  socket.deliver(new StalledBlob(['hold']));
+  for (let i=3; i<5000; i++) socket.deliver(JSON.stringify({op:'frame',seq:i,value:i}));
+  assert.deepEqual(page.disconnected,[4000]);
+  session.connect();
+  assert.equal(page.socket.url.searchParams.get('resume'),'1');
+  assert.equal(page.socket.url.searchParams.has('codec'),false);
+  page.socket.handshake();
+  page.socket.deliver(JSON.stringify({op:'frame',seq:2,value:'replayed'}));
+  gate.resolve();
+  await settle();
+  assert.deepEqual(page.received,['ready','replayed']);
+});
+
+test('上行饱和不覆盖已排队帧，确认后恢复发送且重连复用首次快照', async t => {
+  const page = await browser(t);
+  const {session,socket} = page;
+  socket.handshake();
+  const item = {value:'first'};
+  session.send(item);
+  item.value='mutated';
+  for (let i=1; i<4352; i++) session.send({value:i});
+  assert.throws(()=>session.send({value:'refused'}),/未发出/);
+  assert.equal(socket.frames.length,4352);
+  session.interrupt();
+  session.connect();
+  page.socket.handshake();
+  assert.equal(JSON.parse(page.socket.frames[0]).value,'first');
+  page.socket.deliver(JSON.stringify({op:'ack',ack:4352}));
+  session.send({value:'next'});
+  assert.equal(JSON.parse(page.socket.frames.at(-1)).seq,4353);
+});
+
+test('请求等待上限按原始调用计算，损坏回复结算本请求并释放名额', async t => {
+  const page = await browser(t);
+  const {session,socket} = page;
+  socket.handshake(undefined,false,false,true);
+  const scope = () => session.request({op:'ipc',channel:'sentry-ipc.scope',method:'send',body:'a'});
+  const pending = Array.from({length:4096},()=>scope());
+  const all = Promise.allSettled(pending);
+  await assert.rejects(scope(),/未发出/);
+  const first = JSON.parse(socket.frames[0]);
+  session.reply({id:first.id},()=>{throw Error('bad reply');});
+  const next = session.request({op:'ipc',method:'send',channel:'next'});
+  const sent = JSON.parse(socket.frames.at(-1));
+  session.reply({id:sent.id,value:true},value=>value);
+  assert.equal(await next,true);
+  session.close();
+  const outcomes = await all;
+  assert.equal(outcomes[0].reason.message,'bad reply');
+  assert.equal(outcomes.filter(x=>x.status==='rejected').length,4096);
+});
+
+test('发现缺帧后恢复上次序号，不越过缺口交付后续消息', async t => {
+  const page = await browser(t);
+  page.socket.handshake();
+  for (const seq of [1,1,3,4]) page.socket.deliver(JSON.stringify({op:'frame',seq,value:seq}));
+  assert.deepEqual(page.received,[1]);
+  page.session.connect();
+  assert.equal(page.socket.url.searchParams.get('resume'),'1');
+  page.socket.handshake();
+  for (const seq of [2,3,4]) page.socket.deliver(JSON.stringify({op:'frame',seq,value:seq}));
+  assert.deepEqual(page.received,[1,2,3,4]);
+});
