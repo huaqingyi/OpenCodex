@@ -2,7 +2,7 @@
 use super::{
     connections::Resume,
     http::{client, error_response, origin, query},
-    outbox::{Packet, Socket},
+    outbox::{Packet, Socket, Writer},
     Gateway,
 };
 use crate::auth::{now, Session};
@@ -132,6 +132,7 @@ pub(super) async fn ws(
             None => return error_response(503, locale.text("attachment.errors.hostDisconnected")),
         };
         Some(Resume {
+            frame_batch: params.get("frames").is_some_and(|v| v == "1"),
             gzip: params.get("codec").is_some_and(|codec| codec == "gzip1"),
             generation: params
                 .get("generation")
@@ -177,7 +178,8 @@ async fn connected(
     let gzip = resume.as_ref().is_some_and(|r| r.gzip);
     let runtime = resume.as_ref().map(|resume| resume.runtime.clone());
     let (mut sink, mut stream) = socket.split();
-    let (tx, mut rx, mut overflow) = Socket::channel();
+    let (tx, rx, mut overflow) = Socket::channel();
+    let mut writer = Writer::new(rx, gzip && resume.as_ref().is_some_and(|r| r.frame_batch));
     let Ok(generation) = g
         .register_connection(&id, &session, &tx, address, resume)
         .await
@@ -207,8 +209,8 @@ async fn connected(
                 if sink.send(Message::Ping(Vec::new().into())).await.is_err() { break; }
             }
             _ = requests.join_next(), if !requests.is_empty() => {}
-            out = rx.recv() => {
-                let Some(Packet(out, _permit)) = out else { break };
+            out = writer.recv() => {
+                let Some(Packet(out, _permits)) = out else { break };
                 let closing = matches!(out, Message::Close(_));
                 if let Message::Close(Some(frame)) = &out { finished = frame.code == 4001; }
                 let out = if gzip { encode(out, utf8).await } else { out };
@@ -225,6 +227,8 @@ async fn connected(
                 let mut frame = match message {
                     Message::Close(close) => {
                         finished = close.is_some_and(|frame| frame.code == 1000);
+                        // 立即送出底层排队的 Close，避免正常离开在浏览器中被记成异常掉线。
+                        let _ = tokio::time::timeout(Duration::from_secs(1), sink.flush()).await;
                         break;
                     }
                     Message::Ping(value) => {

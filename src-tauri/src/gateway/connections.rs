@@ -92,6 +92,7 @@ impl Peer {
 }
 
 pub(super) struct Resume {
+    pub(super) frame_batch: bool,
     pub(super) gzip: bool,
     pub(super) generation: Option<Uuid>,
     pub(super) through: u64,
@@ -297,6 +298,7 @@ impl Gateway {
             let mut used = self.connections.used.lock().await;
             // 压缩能力属于当前连接，恢复时按新握手重新协商
             let gzip = resume.as_ref().is_some_and(|r| r.gzip);
+            let batch = gzip && resume.as_ref().is_some_and(|r| r.frame_batch);
             let peer = if let Some(peer) = peers.get_mut(id) {
                 let (Some(state), Some(resume)) = (&mut peer.recovery, resume) else {
                     return Err(Error::message(
@@ -339,6 +341,9 @@ impl Gateway {
                 let mut ready = json!({"op":"session","generation":recovery.generation,"ack":recovery.received,"probe":true,"portBatch":true,"scopeBatch":true});
                 if gzip {
                     ready["codec"] = json!("gzip1");
+                    if batch {
+                        ready["frameBatch"] = json!(true);
+                    }
                 }
                 let _ = tx.send(Message::Text(ready.to_string().into()));
                 for (_, wire) in &recovery.history {

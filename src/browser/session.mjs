@@ -143,7 +143,7 @@ export function createSession(id, next, recovery) {
     if (recovery) {
       query += '&resume=' + received;
       if (offerGzip) {
-        query += '&codec=gzip1';
+        query += '&codec=gzip1&frames=1';
         // 仅声明本次连接具备 UTF-8 还原能力。恢复重放仍从网关原始帧重新编码。
         if (typeof TextEncoder === 'function') query += '&textBytes=1';
       }
@@ -162,7 +162,7 @@ export function createSession(id, next, recovery) {
       connectTimer = setTimeout(expireHandshake, 12000);
     }
     // 队列只属于本次连接。即使压缩尚未完成，重连也能从原始队列按序补发
-    let gzip = false;
+    let gzip = false, frameBatch = false;
     // 文本直接处理。只有异步解压时才缓存后到的消息，断开后立即释放排队的 Blob。
     const inbox = new Map();
     let decoding = false, queuedBytes = 0, receivedIndex = 0;
@@ -223,6 +223,7 @@ export function createSession(id, next, recovery) {
           clearTimeout(connectTimer);
           if (reset || (generation && generation !== packet.generation)) replaceSession();
           gzip = offerGzip && Object.hasOwn(packet, 'codec') && packet.codec === 'gzip1';
+          frameBatch = gzip && Object.hasOwn(packet, 'frameBatch') && packet.frameBatch === true;
           portBatch = Object.hasOwn(packet, 'portBatch') && packet.portBatch === true;
           scopeBatch = Object.hasOwn(packet, 'scopeBatch') && packet.scopeBatch === true;
           generation = packet.generation;
@@ -271,7 +272,18 @@ export function createSession(id, next, recovery) {
       if (!packet || typeof packet !== 'object' || Array.isArray(packet)) {
         throw new TypeError('Invalid WebSocket message');
       }
-      handlePacket(packet);
+      if (packet.op !== 'frames') return handlePacket(packet);
+      // 整批先检查边界，再按原序交付。任何缺口都立即终止，按已确认的位置恢复单帧。
+      if (!frameBatch || !online || !Array.isArray(packet.items) ||
+          packet.items.length < 2 || packet.items.length > 32 ||
+          !packet.items.every(item => item?.op === 'ack' ? Number.isSafeInteger(item.ack) :
+            item?.op === 'frame' && Number.isSafeInteger(item.seq) && Object.hasOwn(item, 'value'))) {
+        throw new TypeError('Invalid WebSocket batch');
+      }
+      for (const item of packet.items) {
+        if (socket !== current || closed || !online) break;
+        handlePacket(item);
+      }
     }
     async function unpackInbox() {
       decoding = true;

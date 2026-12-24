@@ -235,6 +235,54 @@ mod integration {
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 
+    // 从批次中间恢复时，旧客户端仍能按原序号收到未确认的单条消息。
+    #[tokio::test]
+    async fn frame_batch_resumes_at_individual_sequence() {
+        use std::io::Read;
+        let (root, _, running, base) = setup().await;
+        let cookie = login(&base).await;
+        let id = uuid::Uuid::new_v4();
+        let mut ws = connect(
+            &base,
+            &cookie,
+            &format!("{id}&resume=0&codec=gzip1&frames=1"),
+        )
+        .await;
+        let ready: Value =
+            serde_json::from_str(&next_data(&mut ws).await.into_text().unwrap()).unwrap();
+        assert_eq!(ready["frameBatch"], true);
+        let generation = ready["generation"].as_str().unwrap();
+        let batch: Value = match next_data(&mut ws).await {
+            WsMessage::Text(text) => serde_json::from_str(&text).unwrap(),
+            WsMessage::Binary(data) => {
+                let mut text = String::new();
+                flate2::read::GzDecoder::new(&data[..])
+                    .read_to_string(&mut text)
+                    .unwrap();
+                serde_json::from_str(&text).unwrap()
+            }
+            _ => panic!("expected frame batch"),
+        };
+        assert_eq!(batch["op"], "frames");
+        assert_eq!(batch["items"][0]["seq"], 1);
+        assert_eq!(batch["items"][1]["seq"], 2);
+        let mut resumed = connect(
+            &base,
+            &cookie,
+            &format!("{id}&resume=1&generation={generation}"),
+        )
+        .await;
+        let hello: Value =
+            serde_json::from_str(&next_data(&mut resumed).await.into_text().unwrap()).unwrap();
+        assert!(hello.get("frameBatch").is_none());
+        let replay: Value =
+            serde_json::from_str(&next_data(&mut resumed).await.into_text().unwrap()).unwrap();
+        assert_eq!(replay, batch["items"][1]);
+        resumed.close(None).await.unwrap();
+        running.stop().await;
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
     #[tokio::test]
     async fn gzip_round_trip_and_plain_replay() {
         use std::io::Read;

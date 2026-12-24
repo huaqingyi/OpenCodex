@@ -526,3 +526,41 @@ test('发现缺帧后恢复上次序号，不越过缺口交付后续消息', as
   for (const seq of [2,3,4]) page.socket.deliver(JSON.stringify({op:'frame',seq,value:seq}));
   assert.deepEqual(page.received,[1,2,3,4]);
 });
+
+test('下行批次可按单帧确认，跳号后只重放缺失部分，批中后续帧不能越过缺口', async t => {
+  const page = await browser(t);
+  const { socket, session } = page;
+  assert.equal(socket.url.searchParams.get('frames'), '1');
+  socket.onopen();
+  socket.deliver(JSON.stringify({op:'session',generation:'first',codec:'gzip1',frameBatch:true,ack:0}));
+  session.send({value:'request'});
+  const frame = seq => ({ op:'frame', seq, value:'item-' + seq });
+  const group = items => JSON.stringify({op:'frames',items});
+  socket.deliver(new Blob([gzipSync(group([frame(1), {op:'ack',ack:1}, frame(2)]))]));
+  socket.deliver(group([frame(2), frame(3), frame(5), frame(4)]));
+  await until(() => page.disconnected.length);
+  assert.deepEqual(page.received, ['item-1','item-2','item-3']);
+  session.connect();
+  assert.equal(page.socket.url.searchParams.get('resume'),'3');
+  page.socket.handshake();
+  assert.deepEqual(page.socket.frames, []);
+  page.socket.deliver(JSON.stringify(frame(4)));
+  assert.equal(page.received.at(-1),'item-4');
+});
+
+test('未协商、超限及嵌套批次均不推进确认位置，重连降级使用原协议', async t => {
+  for (const [enabled, count, nested] of [[false,2,false],[true,33,false],[true,2,true]]) {
+    const page=await browser(t);
+    const { socket, session }=page;
+    socket.onopen();
+    socket.deliver(JSON.stringify({op:'session',generation:'first',codec:'gzip1',frameBatch:enabled,ack:0}));
+    const items=Array.from({length:count},(_,i)=>({op:'frame',seq:i+1,value:i}));
+    if(nested) items[1]={op:'frames',items:[]};
+    socket.deliver(JSON.stringify({op:'frames',items}));
+    assert.deepEqual(page.received,[]);
+    assert.equal(page.disconnected.length,1);
+    session.connect();
+    assert.equal(page.socket.url.searchParams.get('resume'),'0');
+    assert.equal(page.socket.url.searchParams.has('frames'),false);
+  }
+});
