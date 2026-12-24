@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { startupHistory } from '../src/browser/startup-history.mjs';
 import { phoneGestures } from '../src/browser/phone-gestures.mjs';
 import { recentChatUrl, useWebLoader } from '../src/browser/startup-layout.mjs';
 import { readingLinks } from '../src/enhancements/history-reader/links.mjs';
@@ -114,4 +115,30 @@ test('侧栏沿用原生导航和排版，只有收到其他窗口占用信号�
   assert.deepEqual(routes,[]);
   assert.equal(click(rows[1]),false);
   assert.deepEqual(routes,['/c/' + other]);
+});
+
+test('预览里的双指手势和底部回弹不能阻止交接，真实上翻保留阅读位置', t => {
+  const path = '/c/' + id;
+  globalThis.location = {pathname:path};
+  globalThis.document = {createElement: () => ({})};
+  t.after(() => { delete globalThis.document; delete globalThis.location; });
+  const open = {}, more = {}, controller = new AbortController();
+  const panel = {querySelector: key => key === '[data-earlier]' ? more : open};
+  const pages = startupHistory(panel, zh => zh, path, {signal:controller.signal}, () => {}, () => {});
+  const box = Object.assign(new EventTarget(), {append() {}, scrollHeight:1250,clientHeight:350,scrollTop:900});
+  pages.render(id,box,{messages:[{role:'user',text:'test'}]});
+  box.dispatchEvent(Object.assign(new Event('touchmove'),{touches:[{},{}]}));
+  for (const top of [900,917,898]) {
+    box.scrollTop = top;
+    box.dispatchEvent(new Event('scroll'));
+    assert.equal(pages.hold(true,false),false);
+    assert.equal(open.hidden,true);
+  }
+  box.scrollTop = 760;
+  box.dispatchEvent(new Event('scroll'));
+  assert.equal(pages.hold(true,false),true);
+  assert.equal(open.hidden,false);
+  open.onclick();
+  assert.equal(pages.hold(true,false),false);
+  controller.abort();
 });

@@ -110,10 +110,14 @@ export function startupHistory(panel, label, path, options, refresh, revoke) {
       messages(excerpt, latest.map(row => row.text.length > 800
         ? { ...row, text: row.text.slice(0, 800) + '…', shortened: true } : row));
       more.hidden = complete && !pending.length && !cursor;
-      // 主动向上滚动后保持当前阅读位置，避免正文就绪时突然跳到末尾。
-      const hold = () => { if (!active) { active = true; refresh(); } };
-      excerpt.addEventListener('wheel', event => { if (event.deltaY < 0) hold(); }, { ...options, passive: true });
-      excerpt.addEventListener('touchmove', hold, { ...options, passive: true });
+      // 仅实际离开末尾时保留阅读位置。双指缩放、边界回弹、点击和轻微抖动都不阻止进入聊天。
+      container.addEventListener('scroll', () => {
+        if (active || excerpt !== container) return;
+        const end = container.scrollHeight - container.clientHeight;
+        if (end <= 8 || end - container.scrollTop <= 8) return;
+        active = true;
+        refresh();
+      }, { ...options, passive: true });
     },
     hold(ready, writing) {
       native.hidden = !ready || !active || writing;
