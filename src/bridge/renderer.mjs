@@ -85,15 +85,33 @@ export function mountRenderer(ipc, codecFactory, marker) {
       inspect: () => ({ ports: nativePorts.size, owned: owned.size })
     };
   }
+  // 无端口广播在多个网页中具有相同正文，只打包、序列化一次。出现内嵌端口时，
+  // 必须回到各自的端口注册表，避免跨客户端复用同名端口。
+  const needsPort = Symbol();
+  const shared = codecFactory(() => { throw needsPort; }, () => { throw needsPort; });
+  function broadcast(channel, args, transfers = []) {
+    if (clients.size > 1 && !transfers.length) {
+      let body;
+      try { body = shared.pack(args); }
+      catch (error) { if (error !== needsPort) throw error; }
+      if (body) {
+        const suffix = ',' + JSON.stringify({ op: 'event', channel, body, transfers: [] }).slice(1);
+        for (const client of clients.keys())
+          globalThis.__ocNative('{"client":' + JSON.stringify(client) + suffix);
+        return;
+      }
+    }
+    for (const client of clients.values()) client.emit(channel, args, transfers);
+  }
   // 附着前已存在的 App Server 端口由本机解码并 ACK，只镜像其消息出口。
   function decoded(event) {
     if (event.isTrusted || event.source !== window || event.origin !== location.origin) return;
-    for (const client of clients.values()) client.emit('codex_desktop:message-for-view', [event.data]);
+    broadcast('codex_desktop:message-for-view', [event.data]);
   }
   window.addEventListener('message', decoded);
   ipc.emit = function(channel, event, ...args) {
     if (!event || typeof event !== 'object' || ['codex_desktop:message-for-view','codex_desktop:app-server-window-port'].includes(channel)) return original.call(this, channel, event, ...args);
-    for (const client of clients.values()) client.emit(channel, args, event.ports || []);
+    broadcast(channel, args, event.ports || []);
     if (!event.ports?.length) return original.call(this, channel, event, ...args);
     const localEvent = Object.create(event); Object.defineProperty(localEvent, 'ports', { value: event.ports.map(localMirror) });
     return original.call(this, channel, localEvent, ...args);

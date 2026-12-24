@@ -106,6 +106,12 @@ test('通用 IPC 透传、同号端口隔离及本地事件保留', async () => 
     ipc.emit('future-event', { ports: [] }, 'payload');
     assert.equal(localCount, 1);
     assert.equal(frames.filter((x) => x.channel === 'future-event').length, 2);
+    // 同一无端口广播只读一次，客户端仍分别收到等价且独立的消息。
+    let reads = 0;
+    ipc.emit('shared-event', {ports:[]}, {get value() { return ++reads; }});
+    assert.equal(reads, 1);
+    assert.deepEqual(frames.filter(x => x.channel === 'shared-event')
+      .map(x => [x.client, wire.unpack(x.body)]), [['a',[{value:1}]], ['b',[{value:1}]]]);
     await context.__ocRenderer.receive({ client: 'a', op: 'release' });
     connections[1].port.postMessage('survives');
     await new Promise((r) => setTimeout(r, 30));

@@ -19,6 +19,33 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, watch, RwLock};
 const CLIENT_NOT_READY: &str = "attachment.errors.clientNotReady";
 
+// 原生端口帧通常包含大型字节表。只解析路由字段并校验 JSON，正文直接移交下游。
+#[derive(serde::Deserialize)]
+struct NativeRoute {
+    client: String,
+}
+
+fn native_frame(payload: &mut Value, runtime: &str) -> Option<Value> {
+    let route = serde_json::from_str::<NativeRoute>(payload.as_str()?).ok()?;
+    let mut event = json!({"runtime":runtime,"client":route.client});
+    event["wire"] = payload.take();
+    Some(event)
+}
+
+#[cfg(test)]
+#[test]
+fn relay_preserves_native_payload_and_rejects_invalid_frames() {
+    // 嵌套字段不能改变接收者，数值及特殊字符原样透传。
+    let wire = r#"{"client":"first","body":{"client":"other","value":12345678901234567891,"text":"\u6587"}} "#;
+    let mut payload = Value::String(wire.into());
+    let frame = native_frame(&mut payload, "runtime").unwrap();
+    assert!(payload.is_null());
+    assert_eq!(frame["wire"], wire);
+    assert_eq!(frame["client"], "first");
+    assert_eq!(frame["runtime"], "runtime");
+    assert!(native_frame(&mut json!(r#"{"client":"first"}bad"#), "runtime").is_none());
+}
+
 fn waiting_for_client(error: &Error) -> bool {
     matches!(
         error,
@@ -274,7 +301,15 @@ impl Attachment {
                                             self.answer_usage(live.clone(), &event["params"]["payload"]).await;
                                             continue;
                                         }
-                                        if ["__ocNative", "__ocUi", "__ocEnhancement"].contains(&name) {
+                                        if name == "__ocNative" {
+                                            // 通常只有一个接收者，直接转移字符串所有权。
+                                            let mut event=Arc::unwrap_or_clone(event);
+                                            if let Some(frame)=native_frame(&mut event["params"]["payload"],&live.marker){
+                                                let _=self.frames.send(Arc::new(frame));
+                                            }
+                                            continue;
+                                        }
+                                        if ["__ocUi", "__ocEnhancement"].contains(&name) {
                                             if let Ok(mut frame) = serde_json::from_str::<Value>(event["params"]["payload"].as_str().unwrap_or("")) {
                                                 if name == "__ocUi" { frame["op"] = json!("ui"); }
                                                 if name == "__ocEnhancement" { frame = json!({"op":"route","value":frame}); }

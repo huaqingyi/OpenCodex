@@ -180,11 +180,17 @@ impl Gateway {
             return;
         }
         let mut routes = self.routes.lock().await;
-        routes.retain(|old| {
-            !(old["hostId"] == record["hostId"]
+        // 仅调度元数据可幂等合并。发送消息、确认和恢复帧仍按各自序号处理。
+        if let Some(index) = routes.iter().rposition(|old| {
+            old["hostId"] == record["hostId"]
                 && old["threadId"] == record["threadId"]
-                && old["turnId"] == record["turnId"])
-        });
+                && old["turnId"] == record["turnId"]
+        }) {
+            if routes[index] == record {
+                return;
+            }
+            routes.remove(index);
+        }
         routes.push(record.clone());
         if routes.len() > 1000 {
             routes.remove(0);

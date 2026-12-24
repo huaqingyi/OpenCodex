@@ -346,9 +346,23 @@ mod integration {
             .frames
             .send(Arc::new(json!({"op":"route","value":record})))
             .unwrap();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), next_data(&mut second))
-            .await
+        // 以真实更正作为有序屏障。重复记录不能产生额外广播，更正必须送达并可恢复。
+        let mut record = record;
+        record["effort"] = json!("high");
+        running
+            .gateway
+            .attachment
+            .frames
+            .send(Arc::new(json!({"op":"route","value":record})))
             .unwrap();
+        let change =
+            tokio::time::timeout(std::time::Duration::from_secs(3), next_data(&mut second))
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(change.to_text().unwrap()).unwrap(),
+            json!({"op":"route","value":record})
+        );
         assert_eq!(running.gateway.routes.lock().await.len(), 1);
         let mut reconnected = connect(&base, &cookie, &uuid::Uuid::new_v4().to_string()).await;
         reconnected.next().await.unwrap().unwrap();

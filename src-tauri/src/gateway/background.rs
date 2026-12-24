@@ -52,9 +52,11 @@ pub(super) async fn relay(
                             for record in records { g.attachment.route(&record).await; }
                         } else if frame["op"] == "detached" {
                             g.close_all(1012, "Runtime reconnecting").await;
+                        } else if let (Some(id), Some(wire)) = (frame["client"].as_str(),frame["wire"].as_str()){
+                            g.deliver_host(id, frame["runtime"].as_str(), wire).await;
                         } else if let Some(host) = frame.get("host") {
                             if let Some(id) = host["client"].as_str() {
-                                g.deliver_host(id, frame["runtime"].as_str(), host).await;
+                                g.deliver_host(id, frame["runtime"].as_str(), &host.to_string()).await;
                             }
                         }
                     }
@@ -72,10 +74,15 @@ pub(super) async fn sweep(g: Arc<Gateway>, mut stop: watch::Receiver<bool>) {
         tokio::select! {
             _ = stop.changed() => break,
             _ = timer.tick() => {
-                let expired: Vec<_> = g.connections.claims.lock().await.iter()
-                    .filter(|(_, (_, at))| *at < now()).map(|(id, _)| id.clone()).collect();
+                // 在同一临界区筛选并移除，避免异步清理误删刚续期的占位。
+                let cutoff = now();
+                let mut expired = Vec::new();
+                g.connections.claims.lock().await.retain(|id, (_, at)| {
+                    if *at >= cutoff { return true; }
+                    expired.push(id.clone());
+                    false
+                });
                 for id in expired {
-                    g.connections.claims.lock().await.remove(&id);
                     let _ = g.native(json!({"op":"release","client":id})).await;
                 }
                 g.connections.used.lock().await.retain(|_, at| *at > now());

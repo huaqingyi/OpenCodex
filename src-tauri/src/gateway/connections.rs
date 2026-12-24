@@ -159,15 +159,14 @@ impl Gateway {
             peer.deliver(&wire);
         }
     }
-    pub(super) async fn deliver_host(&self, id: &str, runtime: Option<&str>, frame: &Value) {
-        let wire = frame.to_string();
+    pub(super) async fn deliver_host(&self, id: &str, runtime: Option<&str>, wire: &str) {
         if let Some(peer) = self.connections.peers.lock().await.get_mut(id) {
             if peer
                 .recovery
                 .as_ref()
                 .is_none_or(|state| runtime == Some(state.runtime.as_str()))
             {
-                peer.deliver(&wire);
+                peer.deliver(wire);
             }
         }
     }
