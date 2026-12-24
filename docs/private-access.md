@@ -1,0 +1,58 @@
+# Remote access from a phone
+
+This branch adds an optional SSH reverse tunnel, mobile file previews and links to trusted web apps on the host computer. It keeps the existing chat interface. [中文说明](private-access.zh.md)
+
+## Prepare the server
+
+1. Use a server you control. Point two independent HTTPS hostnames at it. The example uses `codex.example.com` for chat and `preview.example.com` for a trusted project. Each extra app needs its own hostname.
+2. Set up an OpenSSH alias such as `my-relay` on your computer. Verify the server host key and confirm that SSH can connect in batch mode. The HTTPS server terminates TLS and can see traffic. Give administrative access only to trusted operators.
+3. Prefer a dedicated account limited to remote forwarding. Keep `GatewayPorts no` and restrict `PermitListen` to the loopback listeners. Leave the debugger, web gateway, preview listeners and app ports off the public network.
+4. [Build this branch](../README.md#development-and-builds). Upstream releases have a different feature set. Set a strong, unique, randomly generated gateway password before enabling remote access. Anyone who signs in can access the desktop account's files, conversations and terminal.
+
+## Configure an instance
+
+Open **Remote access and previews** in the instance editor. Set the web port and domain, the SSH alias, and one row per application with the app port, proxy port and preview domain. Use lowercase ASCII hostnames without a protocol or path.
+
+Alternatively, stop the instance and merge these fields into the existing instance inside `$OPENCODEX_HOME/instances.json`. Keep the instance ID, password hash and other settings. The default data directory is `~/.opencodex`.
+
+```json
+{
+  "webPort": 29448,
+  "lan": false,
+  "privateAccess": {
+    "isolatedWindow": true,
+    "sshHost": "my-relay",
+    "domain": "codex.example.com",
+    "previews": [
+      { "target": 5173, "listen": 29449, "domain": "preview.example.com" }
+    ]
+  }
+}
+```
+
+An instance accepts up to eight HTTP applications on `127.0.0.1`. The example needs both gateway ports available on the server. Leave the SSH alias empty to manage forwarding separately. For local testing only, leave all hostnames and the alias empty and log in at `http://127.0.0.1:29448/`. Previews will use `http://localhost:29449` for cookie isolation.
+
+## Connect
+
+Adapt the [Caddy example](private-access.caddy) to your domain names and ports. Add both site blocks to the existing configuration, retain the Host and WebSocket handling and overwrite the client IP header at the trusted edge. Validate the complete configuration before a graceful reload.
+
+```sh
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+systemctl reload caddy
+```
+
+Start the instance in the launcher or run the following command from the repository root. Use one method at a time. Keep the computer awake, online and signed in. On macOS the default instance can open a separate desktop window with the existing account and chat history.
+
+```sh
+./src-tauri/target/release/opencodex --headless --instance default
+```
+
+On the server, check that `curl -fsS http://127.0.0.1:29448/oc/health` returns `{"ready":true}`. Verify with `ss -ltn` that both listeners bind only to `127.0.0.1`. Sign in to the web domain from your phone. The QR code in the launcher contains only the URL. Opening the preview domain before granting access from chat should return HTTP 403.
+
+## Use and troubleshoot
+
+- Tap a linked local file in a mobile chat and choose **Preview** or **Download**. In a desktop browser, use the file menu. Common images, media with seeking, self-contained HTML, Markdown and source text are supported. If a five-minute file ticket expires, reopen the link from chat.
+- Offline HTML runs in a sandbox with embedded resources. For a project that needs other files or APIs, run the trusted development server and tap a chat link such as `http://localhost:5173/`. The proxy preserves paths, query strings and fragments. Use relative URLs and the current host for WebSockets. Hardcoded loopback URLs inside the app still refer to the phone.
+- Each preview uses a single-use, 30-second handoff. The development server receives no gateway password, cookies or Authorization header. Apps that require those headers or external redirects may not work. Signing out revokes previews for that device. Disabling **Local web previews** revokes all preview grants for the instance.
+- If another app holds the conversation open for writing, finish the active task and close that conversation there before continuing from the independent window. Check message status before sending again after reconnecting.
+- For an HTTP 502 on a preview, check the local project port. For an HTTP 502 on the chat domain, check the computer's power state, the SSH connection and the server's loopback listeners. Reconnection retries back off to 30 seconds. Gateway sessions last eight hours and end when the gateway restarts.

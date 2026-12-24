@@ -5,6 +5,8 @@
 OpenCodex 是一个 Codex(ChatGPT)增强插件，它可以让你直接**通过web访问**Codex，
 同时还提供许多**增强功能**提高使用体验，让你可以愉快地随时随地AI Coding。
 
+**本分支新增手机远程访问**。通过 SSH 反向隧道使用原有 Codex 界面，直接预览会话中的本地文件和指定端口的网页。请从本分支构建，详见[部署和使用说明](private-access.zh.md)。
+
 ![OpenCodex 功能概览](images/features-zh.png)
 <p align="center">
   <a href="https://github.com/RyensX/OpenCodex/releases/latest"><img src="https://img.shields.io/github/v/release/RyensX/OpenCodex?label=Release&amp;color=2563eb" alt="Release"></a>

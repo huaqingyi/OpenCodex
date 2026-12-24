@@ -1,0 +1,32 @@
+# 只转发到两个已经鉴权的回环端口，调试端口和开发端口始终留在本机。
+codex.example.com {
+    header {
+        X-Robots-Tag "noindex, nofollow, noarchive"
+        X-Frame-Options "SAMEORIGIN"
+        X-Content-Type-Options "nosniff"
+    }
+    @internal path /oc/health
+    respond @internal 404
+    reverse_proxy 127.0.0.1:29448 {
+        header_up X-OC-Client-IP {remote_host}
+        stream_close_delay 2m
+        transport http {
+            dial_timeout 4s
+            response_header_timeout 60s
+        }
+    }
+}
+preview.example.com {
+    header {
+        X-Robots-Tag "noindex, nofollow, noarchive"
+        X-Frame-Options "DENY"
+        X-Content-Type-Options "nosniff"
+    }
+    reverse_proxy 127.0.0.1:29449 {
+        stream_close_delay 2m
+        transport http {
+            dial_timeout 4s
+            response_header_timeout 35s
+        }
+    }
+}
