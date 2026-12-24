@@ -45,10 +45,10 @@ await build({
   platform: 'browser',
   target: 'es2022'
 });
-// 独立阅读页只打包分页、增量和视口模块，不引入桌面运行时。
+// 独立页共用手机手势逻辑，各自打包，避免额外脚本往返和桌面运行时依赖。
 await build({
-  entryPoints: [root + 'gateway/pages/history.js'],
-  outfile: root + 'dist/history.js',
+  entryPoints: ['history','login'].map(name => root + 'gateway/pages/' + name + '.js'),
+  outdir: root + 'dist',
   bundle: true, minify: true, format: 'iife', platform: 'browser', target: 'es2022'
 });
 console.log('OpenCodex browser build complete');

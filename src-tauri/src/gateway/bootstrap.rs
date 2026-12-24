@@ -97,27 +97,6 @@ pub(super) static BROWSER: LazyLock<Script> =
 pub(super) static STARTUP: LazyLock<Script> =
     LazyLock::new(|| Script::new("start", include_str!("../../../dist/startup.js")));
 
-// 对带有最近会话的首页，仅当所有桌面脚本都是已知的同源模块时才允许延后启动。
-// 其他入口、带自定义属性的脚本和旧版宿主都保留原生解析顺序。
-fn defer_home_modules(html: &str) -> Option<String> {
-    static MODULES: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(
-            r#"(?P<modules>(?:<script type="module" src="/oc/modules/[a-f0-9]{16}/assets/[0-9]+\.[a-f0-9]{10}\.js"></script>\s*)+)</body>"#,
-        )
-        .unwrap()
-    });
-    let modules = MODULES.captures(html)?.name("modules")?;
-    let prefix = &html[..modules.start()];
-    if prefix.to_ascii_lowercase().contains("<script") || prefix.contains("rel=\"modulepreload\"") {
-        return None;
-    }
-    Some(format!(
-        r#"{prefix}<template data-oc-home-modules>{}</template>{}"#,
-        modules.as_str(),
-        &html[modules.end()..]
-    ))
-}
-
 pub(super) fn application_html(
     html: &str,
     conversation: Option<&str>,
@@ -147,16 +126,8 @@ pub(super) fn application_html(
         r#"$0<base href="/">{initial}<link rel="preload" as="script" href="{}" fetchpriority="high"><link rel="preload" as="script" href="/oc/bootstrap.js"><link rel="preload" as="script" href="{}">"#,
         STARTUP.path, BROWSER.path
     );
-    let deferred = (history && conversation.is_none() && preview.is_some())
-        .then(|| defer_home_modules(&html))
-        .flatten();
-    let hints = if deferred.is_some() {
-        format!(r#"{hints}<meta name="oc-home-modules">"#)
-    } else {
-        hints
-    };
-    let html = HEAD.replace(deferred.as_deref().unwrap_or(&html), hints.as_str());
-    // 首屏独立于 React 根节点，切换桌面占位时仍可查看只读内容与重试。
+    // 保留桌面模块的原始顺序和解析时机，首页与直链走同一条启动路径。
+    let html = HEAD.replace(&html, hints.as_str());
     let (loading, retry, read) = match locale {
         crate::locale::Locale::Chinese => ("正在打开 Codex", "重新加载", "只读历史"),
         crate::locale::Locale::English => ("Opening Codex", "Reload", "Read history"),

@@ -7,6 +7,8 @@
 <title>OpenCodex | {{TITLE}}</title>
 <link rel="icon" type="image/png" href="/oc/brand.png">
 <style>
+/* 项目列表没有脚本，手势规则只作用于手机上的入口页。 */
+@media (pointer:coarse) and (max-width:767px),(pointer:coarse) and (max-height:767px){html{touch-action:pan-x pan-y}}
 /* 与认证页共用配色，独立入口不加载桌面运行时。 */
 :root{color-scheme:light;--bg:#f7f7f8;--surface:#fff;--text:#202123;--muted:#6b6d75;--line:#e1e1e5;--accent:#14785f}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#17181b;--surface:#222428;--text:#e8e9ed;--muted:#b6b9c5;--line:#3c3d43;--accent:#66d3b0}}

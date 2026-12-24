@@ -177,7 +177,7 @@ async fn dispatch(
         return Ok(response(
             200,
             "text/javascript",
-            include_str!("../../../gateway/pages/login.js"),
+            include_str!("../../../dist/login.js"),
         ));
     }
     if !matches!(method.as_str(), "GET" | "HEAD")

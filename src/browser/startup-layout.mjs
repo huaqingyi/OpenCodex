@@ -1,3 +1,28 @@
+import { isUsageId } from '../enhancements/shared/threads.mjs';
+
+// 最近会话总是打开原生聊天。历史页只供主动查阅和确认被其他窗口占用的会话使用。
+export function recentChatUrl(row) {
+  return typeof row?.id === 'string' && isUsageId(row.id) ? '/c/' + row.id : null;
+}
+
+// WebKit 上桌面启动占位可能一直让根节点处于 inert，导致网页也在等待。
+// 在页面解析完毕、原生模块执行前只移走空的启动占位，绝不改写已挂载界面的交互状态。
+export function useWebLoader(panel, options) {
+  const parsed = () => {
+    if (document.readyState !== 'interactive' || !panel.isConnected) return;
+    const root = document.getElementById('root');
+    const loader = root?.firstElementChild;
+    if (!root || root.childElementCount !== 1 || root.inert ||
+        !loader?.matches('.startup-loader:not(.desktop-switch-loader)') ||
+        !loader.querySelector('[data-startup-surface]') ||
+        loader.querySelector('button,input,textarea,[role=dialog],[role=alert]')) return;
+    loader.remove();
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('readystatechange', parsed, { ...options, once: true });
+  } else parsed();
+}
+
 // 桌面恢复的右侧页面可能覆盖窄屏会话。只在首屏、用户未自行切换时收起一次。
 export function startupLayout(path, options) {
   let settled = false;

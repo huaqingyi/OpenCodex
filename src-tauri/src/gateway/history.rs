@@ -64,9 +64,9 @@ pub(super) async fn initial(g: &Gateway, conversation: Option<&str>) -> Option<(
             g.attachment.read_history(json!({"threadIds":[id]})),
         )
         .await;
-        // 索引超时或宿主忙碌时，不把「未知」当作「可写」。阅读页仍要独立验证权限。
+        // 索引超时不代表其他窗口占用。归属未知时交回原生聊天核验，写入仍由宿主互斥。
         let data = indexed.ok().and_then(Result::ok);
-        if !loaded_here(data.as_ref(), id)
+        if indexed_elsewhere(data.as_ref(), id)
             && writer_locked(&g.instance.codex_home(), id)
             && g.settings.read().await["enhancements"]["historyReader"] == true
         {
@@ -90,16 +90,12 @@ pub(super) async fn initial(g: &Gateway, conversation: Option<&str>) -> Option<(
     initial_data(&data, thread_id).map(|html| (html, occupied))
 }
 
-// 仅对确认已经由本宿主加载的会话直接启动完整界面。
-fn loaded_here(data: Option<&serde_json::Value>, id: uuid::Uuid) -> bool {
+// 只有索引明确匹配未加载的目标且仍实际持锁时，才由网关改道。
+fn indexed_elsewhere(data: Option<&serde_json::Value>, id: uuid::Uuid) -> bool {
     let Some(thread) = data.and_then(|d| d["threads"].get(0)) else {
         return false;
     };
-    thread["id"] == id.to_string()
-        && matches!(
-            thread["state"].as_str(),
-            Some("idle" | "active" | "systemError")
-        )
+    thread["id"] == id.to_string() && thread["state"] == "notLoaded"
 }
 
 // 仅能嵌入当前目标的只读结果。JSON 放在属性中，转义所有能改变 HTML 结构的字符。
@@ -357,18 +353,15 @@ mod tests {
     }
 
     #[test]
-    fn busy_host_cannot_turn_a_held_writer_into_a_writable_link() {
+    fn a_timeout_or_an_unrelated_thread_cannot_force_the_reader() {
         let id = uuid::Uuid::new_v4();
-        assert!(!loaded_here(None, id));
-        for state in ["notLoaded", "unknown", "idle", "active"] {
+        assert!(!indexed_elsewhere(None, id));
+        for state in ["notLoaded", "unknown", "idle", "active", "systemError"] {
             let result = json!({"threads":[{"id":id,"state":state}]});
-            assert_eq!(
-                loaded_here(Some(&result), id),
-                matches!(state, "idle" | "active")
-            );
-            assert!(!loaded_here(Some(&result), uuid::Uuid::new_v4()));
+            assert_eq!(indexed_elsewhere(Some(&result), id), state == "notLoaded");
+            assert!(!indexed_elsewhere(Some(&result), uuid::Uuid::new_v4()));
         }
-        assert!(!loaded_here(Some(&json!({"threads":[]})), id));
+        assert!(!indexed_elsewhere(Some(&json!({"threads":[]})), id));
     }
 
     #[test]

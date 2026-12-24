@@ -1,8 +1,6 @@
 import { isUsageId } from '../shared/threads.mjs';
-import { locale } from '../../i18n.mjs';
 
 const rowSelector = '[data-app-action-sidebar-thread-id]';
-const label = (zh,en) => locale().startsWith('zh') ? zh : en;
 export function localThread(row) {
   const data = row?.dataset;
   const id = data?.appActionSidebarThreadId?.replace(/^local:/,'');
@@ -10,43 +8,19 @@ export function localThread(row) {
   if (isUsageId(id)) return id.toLowerCase();
 }
 
-// 对已知被别处占用的行提供明确提示。只核对实际侧栏项目，优先检查交互中的会话，
+// 沿用原生行的内容和布局。只核对实际侧栏项目，优先检查交互中的会话，
 // 不在正文每次变化时扫描侧栏。原生设置、归档、菜单与修饰键行为保持不变。
 export function readingLinks() {
   let enabled = false, request, checked = -Infinity;
   const occupied = new Set(), checkedIds = new Set();
   let queued;
-  const labels = new Map();
-  function reset() {
-    for (const badge of labels.values()) badge.remove();
-    labels.clear();
-  }
-  function mark() {
-    for (const [row, badge] of labels) {
-      if (!row.isConnected || !occupied.has(localThread(row)) || !badge.isConnected) {
-        badge.remove();
-        labels.delete(row);
-      }
-    }
-    if (!occupied.size) return;
-    for (const row of document.querySelectorAll(rowSelector)) {
-      if (labels.has(row) || !occupied.has(localThread(row))) continue;
-      const badge = document.createElement('span');
-      badge.dataset.ocReadingLink = '';
-      badge.textContent = label('只读', 'Read only');
-      badge.title = label('其他窗口正在使用，点按查看最新消息', 'Open elsewhere. Tap to read the latest messages');
-      badge.style.cssText = 'flex:none;font-size:11px;margin-inline:4px;color:inherit;opacity:.72;white-space:nowrap';
-      row.append(badge);
-      labels.set(row,badge);
-    }
-  }
   async function check(id) {
     if (!enabled || document.hidden) return;
     if (request) {
       if (id && !checkedIds.has(id)) queued = id;
       return;
     }
-    if (performance.now() - checked < 20000 && (!id || checkedIds.has(id))) { mark(); return; }
+    if (performance.now() - checked < 20000 && (!id || checkedIds.has(id))) return;
     const ids = new Set(id ? [id] : []);
     for (const row of document.querySelectorAll(rowSelector)) {
       const value = localThread(row);
@@ -70,7 +44,6 @@ export function readingLinks() {
       occupied.clear();
       for (const id of ids) checkedIds.add(id);
       for (const thread of data.threads ?? []) if (thread.otherWriter && ids.has(thread.id)) occupied.add(thread.id);
-      mark();
     } catch { /* 未知状态由原生会话处理。 */ }
     finally {
       clearTimeout(timer);
@@ -92,7 +65,6 @@ export function readingLinks() {
     if (!event.target.closest?.(rowSelector + ',[aria-controls="app-shell-sidebar"],[data-app-shell-sidebar-trigger]')) return;
     const id = localThread(event.target.closest(rowSelector));
     if (performance.now() - checked >= 20000 || (id && !checkedIds.has(id))) void check(id);
-    else if (occupied.has(id) && !labels.has(event.target.closest(rowSelector))) mark();
   }
   function navigate(event) {
     if (event.defaultPrevented || event.button || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -103,7 +75,7 @@ export function readingLinks() {
     if (inner && inner !== row && row.contains(inner)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    // 侧栏缓存只负责标记。点击时由直链重新检查，原窗口刚释放即可直接续写。
+    // 侧栏缓存只用于判断是否需要重新核实。点击时由直链重新检查，原窗口刚释放即可直接续写。
     const url = '/c/' + id;
     // 当前页面有草稿时保留原标签页，避免只读导航打断正在编辑的内容。
     const editor = document.querySelector('[data-codex-composer-root] [contenteditable=true]');
@@ -120,7 +92,6 @@ export function readingLinks() {
     queued = undefined;
     checkedIds.clear();
     occupied.clear();
-    reset();
     document.removeEventListener('visibilitychange', visible);
     document.removeEventListener('pointerdown', focus, true);
     document.removeEventListener('pointerover', focus, true);

@@ -1,5 +1,7 @@
+import { phoneGestures } from '../../src/browser/phone-gestures.mjs';
 import { readingWindow } from './reading-window.js';
 import { waitForChat } from './wait-for-chat.js';
+phoneGestures();
 // 不依赖桌面运行时。搜索词和游标只在内存及 POST 请求中使用。
 const byId = id => document.getElementById(id);
 const lang = document.documentElement.lang;

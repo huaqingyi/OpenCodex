@@ -1,4 +1,5 @@
 <style>
+html[data-oc-phone-gestures]{touch-action:pan-x pan-y}
 /* 页面初始化时宿主会隐藏根节点外的内容，首屏和已有的重连提示需要独立显示。 */
 body > [data-oc-boot],body > [data-oc-connection]{opacity:1!important;pointer-events:auto!important}
 [data-oc-boot]{--paper:#fff;--ink:#242424;--muted:#686968;--line:#e6e7e7;--wash:#f5f6f6;--accent:#087960;--error:#b44831;position:fixed;inset:0;z-index:2147483500;display:flex;justify-content:center;align-items:safe center;padding:24px 20px;overflow:auto;background:var(--paper);color:var(--ink);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;text-align:left;overflow-wrap:anywhere}
@@ -26,7 +27,7 @@ body > [data-oc-boot],body > [data-oc-connection]{opacity:1!important;pointer-ev
 [data-oc-boot] [data-oc-excerpt] p{font:15px/1.65 system-ui;white-space:pre-wrap;margin:2px 0 14px;color:var(--ink)}
 [data-oc-boot] [data-reading]{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
 [data-oc-boot] [data-reading] button{font-size:13px}
-/* 选择期间固定列表上缘，自动启动和进度文案更新时，手指下的会话保持不变。 */
+/* 固定手机上最近会话的位置，避免进度文案更新时挪动点按目标。 */
 [data-oc-boot][data-picking]:not([data-compact]) section{margin:clamp(0px,calc((100dvh - 740px)/2),80px) auto auto}
 [data-oc-boot][data-picking] [data-detail]{display:block;min-height:3.1em}
 [data-oc-boot][data-picking] .oc-line{min-height:1.55em}
@@ -61,7 +62,6 @@ body > [data-oc-boot],body > [data-oc-connection]{opacity:1!important;pointer-ev
 <small data-detail></small>
 <div data-preview data-initial="{{PREVIEW}}" hidden></div>
 <div data-reading><button type="button" data-earlier hidden></button><button type="button" data-open-chat hidden></button></div>
-<button type="button" data-open-workspace hidden></button>
 <div data-writing hidden>
 <textarea data-draft rows="2" maxlength="32000" autocomplete="off" spellcheck="false"></textarea>
 <div data-actions hidden><small data-note role="status"></small><button type="button" data-copy></button><button type="button" data-move hidden></button><button type="button" data-return hidden></button></div>

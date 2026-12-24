@@ -1,10 +1,12 @@
+import { phoneGestures } from './phone-gestures.mjs';
 import { startupHistory } from './startup-history.mjs';
-import { inView, startupLayout } from './startup-layout.mjs';
+import { inView, startupLayout, useWebLoader, recentChatUrl } from './startup-layout.mjs';
 import { startupDraft } from './startup-draft.mjs';
-import { homeModules } from './startup-home.mjs';
 
 // 此脚本在桌面运行时之前执行。首屏只访问同源、受认证的历史接口。
 const panel = document.querySelector('[data-oc-boot]');
+// 手势跟随整个文档，启动提示退出后仍然生效。
+phoneGestures();
 if (panel) globalThis.__ocStartup = begin(panel);
 
 function begin(panel) {
@@ -22,7 +24,7 @@ function begin(panel) {
   const reveal = startupLayout(path, options);
   const draft = startupDraft(panel, label, path, options, () => progress(), () => dispose());
   const pages = startupHistory(panel, label, path, options, () => progress(), revoke);
-  const home = homeModules(panel, label, path, preview, options, progress);
+  useWebLoader(panel, options);
   function revoke(status) {
     if (stopped || invalid) return;
     invalid = true;
@@ -72,7 +74,6 @@ function begin(panel) {
     const viewable = same && native && !composer;
     if (readyNow && !interactive) {
       interactive = true;
-      home.remember();
       finish();
       mark('interactive');
     }
@@ -93,10 +94,9 @@ function begin(panel) {
     const slow = elapsed >= 12;
     panel.toggleAttribute('data-failed', Boolean(failed));
     panel.toggleAttribute('data-slow', slow);
-    dismiss.hidden = home.waiting() || writing || browsing && readyNow || !(compactAt || slow || failed);
+    dismiss.hidden = writing || browsing && readyNow || !(compactAt || slow || failed);
     text(dismiss, label('收起', 'Dismiss'));
-    const stage = home.waiting() ? label('选择会话', 'Choose a chat') :
-      !bridge ? label('正在加载连接组件', 'Loading the connection') :
+    const stage = !bridge ? label('正在加载连接组件', 'Loading the connection') :
       !connected ? label('正在连接电脑', 'Connecting to your computer') :
       !loaded ? label('正在加载完整界面', 'Loading the full app') :
       reading ? label('正在同步会话', 'Syncing this chat') : label('正在同步工作区', 'Syncing your workspace');
@@ -106,10 +106,9 @@ function begin(panel) {
     panel.toggleAttribute('data-ready', Boolean(readyNow || viewable));
     text(detail, offline ? label('网络恢复后可重新加载。', 'Reload once you’re online.') :
       error ? label('请重新加载，或稍后再试。', 'Reload or try again later.') :
-      home.waiting() ? label('点选下方会话，或稍等片刻自动打开完整界面。', 'Pick a chat below or wait for the full app to open.') :
       slow ? label('等待时间较长。可以继续等待，也可以重新加载。', 'This is taking longer than usual. You can wait or reload.') :
       browsing ? label('可以继续翻阅，稍后手动进入完整会话。', 'Keep reading and open the full chat when ready.') :
-      rendered ? label('已显示只读预览，完整界面就绪后自动切换。', 'Read-only preview. The full app will open automatically.') :
+      rendered ? label('聊天加载完成后会自动打开。', 'The chat will open when ready.') :
       label('首次加载可能需要一些时间。', 'The first visit may take a little longer.'));
   }
   const request = new AbortController();
@@ -174,14 +173,15 @@ function begin(panel) {
         if (!data.threads?.length) return;
         put(preview, 'small', label('最近会话', 'Recent chats'));
         for (const row of data.threads.slice(0, 5)) {
-          if (/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(row.id)) {
-            const link = put(preview, 'a', row.title || label('未命名会话', 'Untitled chat'));
-            // 远程浏览先走只读时间线。明确进入完整界面才启动原生会话和写入订阅。
-            link.href = '/oc/history#thread=' + row.id;
-            if (row.otherWriter) link.prepend(label('只读 · ', 'Read only · '));
-            else if (row.state === 'active') link.prepend(label('进行中 · ', 'Running · '));
-          }
+          const url = recentChatUrl(row);
+          if (!url) continue;
+          const link = put(preview, 'a', row.title || label('未命名会话', 'Untitled chat'));
+          // 无论列表显示何种状态，点击时都由会话直链重新核实实际占用。
+          link.href = url;
+          if (row.otherWriter) link.prepend(label('其他窗口占用 · ', 'Open elsewhere · '));
+          else if (row.state === 'active') link.prepend(label('进行中 · ', 'Running · '));
         }
+        if (innerWidth < 768) panel.dataset.picking = '';
       }
       preview.dataset.ocQuick = '';
       preview.hidden = false;
@@ -198,25 +198,18 @@ function begin(panel) {
     }
   }
   progress();
-  const readingPreview = read();
-  const modules = home.start();
-  let preloaded;
-  const bridgeReady = new Promise(resolve => { preloaded = resolve; });
-  // 预览超时时给独立的历史请求留一个往返，桥接启动后再下载大文件。
+  void read();
+  // 与桥接同时拉取同一版本的桌面入口，慢速历史查询不再阻塞脚本下载。
   const url = document.querySelector('meta[name="codex-primary-runtime-preload"]')?.content;
   if (/^\/oc\/modules\/[a-f0-9]{16}\/assets\/async\/\d+\.[a-f0-9]{10}\.js$/.test(url)) {
     const link = document.createElement('link');
     link.rel = 'modulepreload';
     link.href = url;
-    link.onload = () => { loaded = true; home.remember(); progress(); };
-    link.fetchPriority = 'low';
-    void Promise.all([modules, Promise.race([Promise.all([readingPreview, bridgeReady]), new Promise(resolve => setTimeout(resolve, 650))])])
-      .then(() => {
-        if (!stopped) document.head.append(link);
-      });
+    link.onload = () => { loaded = true; progress(); };
+    document.head.append(link);
   } else loaded = true;
   return {
-    ready, dispose, preloaded,
+    ready, dispose,
     disableHistory() { if (!history.hidden) revoke(403); },
     bridge() { bridge = true; progress(); },
     connected() { connected = true; progress(); }

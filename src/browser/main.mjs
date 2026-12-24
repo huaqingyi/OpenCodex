@@ -142,4 +142,3 @@ window.addEventListener('beforeunload', event => {
 globalThis.__ocPreload?.();
 delete globalThis.__ocPreload;
 delete globalThis.__ocBootInfo;
-startup?.preloaded();

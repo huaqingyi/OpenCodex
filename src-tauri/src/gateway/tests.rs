@@ -765,18 +765,14 @@ fn startup_respects_feature_switch_and_preload_order() {
 }
 
 #[test]
-fn only_defer_known_modules_on_home_pages_with_history() {
+fn home_and_chat_keep_native_module_order() {
     let html = r#"<html><head><meta name="codex-primary-runtime-preload" content="/assets/async/42.123456abcd.js"></head><body><div id="root"></div><script type="module" src="/assets/1.123456abcd.js"></script><script type="module" src="/assets/2.123456abcd.js"></script></body></html>"#;
     let render = |source: &str, id, history, preview| {
         bootstrap::application_html(source, id, crate::locale::Locale::Chinese, history, preview)
     };
     let data = Some("encoded");
-    let home = render(html, None, true, data);
-    assert!(home.contains(r#"<meta name="oc-home-modules">"#));
-    let (_, scripts) = home.split_once("<template data-oc-home-modules>").unwrap();
-    assert_eq!(scripts.matches("type=\"module\"").count(), 2);
-    assert!(scripts.find("1.123456").unwrap() < scripts.find("2.123456").unwrap());
     for original in [
+        render(html, None, true, data),
         render(html, Some("direct"), true, data),
         render(html, None, false, data),
         render(html, None, true, None),
@@ -793,7 +789,10 @@ fn only_defer_known_modules_on_home_pages_with_history() {
             data,
         ),
     ] {
-        assert!(!original.contains("oc-home-modules"));
+        // 即使最近会话已预读，也不能让桌面启动依赖额外的定时器或脚本重建。
+        assert!(!original.contains("<template"));
+        assert_eq!(original.matches("type=\"module\"").count(), 2);
+        assert!(original.find("/1.123456").unwrap() < original.find("/2.123456").unwrap());
     }
 }
 

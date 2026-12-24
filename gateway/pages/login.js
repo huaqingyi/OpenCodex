@@ -1,3 +1,6 @@
+import { phoneGestures } from '../../src/browser/phone-gestures.mjs';
+
+phoneGestures();
 // 网关认证与本机账号登录分开，凭据仅提交到当前 OpenCodex 网关。
 // 网络丢失时让按钮和等待页恢复，避免一次未完成的请求阻塞后续轮询。
 async function timedFetch(url, options) {
